@@ -9,14 +9,18 @@ import hmac
 import json
 import re
 import sqlite3
+from uuid import uuid4
 
 from scripts import wishlist_alza_history as alza_history
+from scripts.wishlist_collection import ADAPTERS
 from scripts.wishlist_contract import CATEGORIES, COMMAND_VALIDATOR
-from scripts.wishlist_domain import canonical, digest, instant, stamp
+from scripts.wishlist_domain import canonical, digest, instant, source_host, stamp
 from scripts.wishlist_socket import PeerServer
 
 ENTRY = re.compile(r"wi_[a-f0-9]{32}\Z")
+OFFER = re.compile(r"wo_[a-f0-9]{32}\Z")
 REQUEST = re.compile(r"[a-f0-9]{32}\Z")
+MAX_ALTERNATIVES = 5
 STATISTICS_ENTRIES = 10000
 STATISTICS_PURCHASES = 128000
 
@@ -257,6 +261,36 @@ class WebApplication:
                 **({"image": "/wishlist/api/image/i/" + entry["entry_id"][3:]} if entry.get("image_url") else {}),
                 "stats90": stats(self.domain, db, entry, self.domain.clock(), include_change=True)}
 
+    def offers(self, db, entry):
+        now = self.domain.clock()
+        offers = []
+        for row in db.execute("""SELECT o.offer_id, o.url, o.is_primary, o.collection_status, o.next_collection_at,
+            o.last_attempt_at, p.observed_at, p.price, p.availability, m.value AS stock
+            FROM offers o
+            LEFT JOIN observations p ON p.sequence=(SELECT MAX(sequence) FROM observations WHERE offer_id=o.offer_id)
+            LEFT JOIN metadata m ON m.key='collection_availability:' || o.offer_id
+            WHERE o.entry_id=? AND o.owner_id=? AND o.disabled_at IS NULL
+            ORDER BY o.is_primary DESC, o.offer_id""", (entry["entry_id"], self.domain.owner_id)):
+            stock = json.loads(row["stock"]) if row["stock"] else {}
+            checked_at = stock.get("checked_at")
+            if row["observed_at"] and (not checked_at or instant(row["observed_at"]) > instant(checked_at)):
+                checked_at, stock = row["observed_at"], {"availability": row["availability"]}
+            availability = stock.get("availability", "unknown")
+            status = row["collection_status"]
+            if (entry["state"] == "active" and row["next_collection_at"]
+                    and instant(row["next_collection_at"]) + timedelta(hours=1) < now):
+                status = "stale"
+            last_price = cents(row["price"]) if row["price"] is not None else None
+            current_price = last_price if (entry["state"] == "active" and status == "ok"
+                                           and row["observed_at"] == row["last_attempt_at"]
+                                           and availability not in ("out_of_stock", "discontinued")) else None
+            offers.append({"id": row["offer_id"], "url": row["url"], "primary": bool(row["is_primary"]),
+                           "status": status, "availability": availability, "checked_at": checked_at,
+                           "last_price_cents": last_price, "current_price_cents": current_price})
+        current = [offer for offer in offers if offer["current_price_cents"] is not None]
+        lowest = min(current, key=lambda offer: offer["current_price_cents"]) if len(current) >= 2 else None
+        return {"offers": offers, "lowest_offer_id": lowest["id"] if lowest else None}
+
     def cursor(self, kind, entry_id, after, ceiling):
         payload = base64.urlsafe_b64encode(canonical([kind, self.domain.owner_id, entry_id, after, ceiling]).encode()).decode()
         return payload + "." + hmac.new(self.domain.store.cursor_key, payload.encode(), hashlib.sha256).hexdigest()
@@ -349,8 +383,13 @@ class WebApplication:
             if not entry.get("image_url"):
                 return self.domain.response(request_id, "not_found")
             data = {"shop": entry["shop_host"], "url": entry["image_url"]}
+        elif operation == "get":
+            projected = self.project(db, entry)
+            if self.domain.store.multiple_offers:
+                projected.update(self.offers(db, entry))
+            data = {"entry": projected}
         else:
-            data = {"entry": self.project(db, entry)} if operation == "get" else self.page(db, operation, entry, args)
+            data = self.page(db, operation, entry, args)
         return self.domain.response(request_id, "ok", data=data)
 
     def change(self, db, request_id, operation, args):
@@ -367,7 +406,8 @@ class WebApplication:
                     raise ValueError("legacy_fields")
             result = self.domain._command(db, request_id, command["operation"], args, self.domain.clock())
         else:
-            allowed = {"refresh": set(), "correct_purchase": {"purchase_id", "unit_price", "quantity", "purchase_date"}, "void_purchase": {"purchase_id"}}
+            allowed = {"refresh": set(), "correct_purchase": {"purchase_id", "unit_price", "quantity", "purchase_date"},
+                       "void_purchase": {"purchase_id"}, "add_offer": {"url", "same_variant"}, "remove_offer": {"offer_id"}}
             if operation not in allowed or set(args) - {"entry_id", "expected_version"} - allowed[operation]:
                 raise ValueError("operation")
             if not ENTRY.fullmatch(args.get("entry_id", "")) or type(args.get("expected_version")) is not int:
@@ -379,10 +419,55 @@ class WebApplication:
                 return self.domain.response(request_id, "conflict")
             if operation == "refresh":
                 return self.refresh(db, request_id, entry)
+            if operation in ("add_offer", "remove_offer"):
+                return self.change_offer(db, request_id, operation, args, entry)
             result = self.purchase_change(db, request_id, operation, args, entry)
         if result.get("data", {}).get("entry"):
             result["data"]["entry"] = self.project(db, result["data"]["entry"])
         return result
+
+    def change_offer(self, db, request_id, operation, args, entry):
+        if not self.domain.store.multiple_offers or entry["state"] != "active":
+            return self.domain.response(request_id, "conflict")
+        now = stamp(self.domain.clock())
+        scope = (entry["entry_id"], self.domain.owner_id)
+        if operation == "add_offer":
+            url = args.get("url")
+            if args.get("same_variant") is not True or not isinstance(url, str) or not 1 <= len(url) <= 4096:
+                raise ValueError("offer_url")
+            host = source_host(url)
+            if host not in ADAPTERS:
+                return self.domain.response(request_id, "offer_unsupported")
+            active = db.execute("""SELECT shop_host FROM offers WHERE entry_id=? AND owner_id=?
+                AND disabled_at IS NULL""", scope).fetchall()
+            if any(row["shop_host"] == host for row in active):
+                return self.domain.response(request_id, "offer_exists")
+            if len(active) > MAX_ALTERNATIVES:
+                return self.domain.response(request_id, "offer_limit")
+            fingerprint = hashlib.sha256(url.encode()).hexdigest()
+            row = db.execute("""SELECT offer_id FROM offers WHERE entry_id=? AND owner_id=? AND url_sha256=?
+                AND is_primary=0 AND disabled_at IS NOT NULL""", (*scope, fingerprint)).fetchone()
+            if row:
+                offer_id = row["offer_id"]
+                db.execute("""UPDATE offers SET disabled_at=NULL, collection_status='pending',
+                    collection_generation=collection_generation+1, next_collection_at='' WHERE offer_id=?""", (offer_id,))
+            else:
+                offer_id = "wo_" + uuid4().hex
+                db.execute("""INSERT INTO offers (offer_id, entry_id, owner_id, url, shop_host, url_sha256,
+                    collection_status, collection_generation, is_primary)
+                    VALUES (?, ?, ?, ?, ?, ?, 'pending', 1, 0)""", (offer_id, *scope, url, host, fingerprint))
+        else:
+            offer_id = args.get("offer_id")
+            if not isinstance(offer_id, str) or not OFFER.fullmatch(offer_id):
+                raise ValueError("offer_id")
+            removed = db.execute("""UPDATE offers SET disabled_at=?, collection_generation=collection_generation+1
+                WHERE offer_id=? AND entry_id=? AND owner_id=? AND is_primary=0 AND disabled_at IS NULL""",
+                                 (now, offer_id, *scope))
+            if not removed.rowcount:
+                return self.domain.response(request_id, "not_found")
+        db.execute("UPDATE entries SET version=version+1, updated_at=? WHERE entry_id=? AND owner_id=?", (now, *scope))
+        return self.domain.response(request_id, "ok", committed=True, entry_id=entry["entry_id"],
+                                    version=entry["version"] + 1, data={"offer_id": offer_id})
 
     def refresh(self, db, request_id, entry):
         if entry["state"] != "active":

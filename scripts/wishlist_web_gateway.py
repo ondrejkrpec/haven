@@ -34,7 +34,8 @@ FONTS = {
     "general-sans.woff2": ("General Sans", "200 700"),
 }
 OPERATIONS = {"web." + value for value in ("list", "get", "history", "purchases", "statistics", "add", "update", "purchase",
-                                        "correct_purchase", "void_purchase", "remove", "restore", "unmute", "refresh")}
+                                        "correct_purchase", "void_purchase", "remove", "restore", "unmute", "refresh",
+                                        "add_offer", "remove_offer")}
 
 
 def load_config(path):
@@ -258,6 +259,7 @@ class Application:
             else:
                 return respond("403 Forbidden", {"code": "denied"})
             code = {"ok": "200 OK", "needs_clarification": "200 OK", "conflict": "409 Conflict",
+                    "offer_exists": "409 Conflict", "offer_limit": "409 Conflict", "offer_unsupported": "400 Bad Request",
                     "invalid_request": "400 Bad Request", "not_found": "404 Not Found", "denied": "403 Forbidden"}.get(result.get("code"), "503 Service Unavailable")
             return respond(code, result)
         except (ValueError, TypeError, OverflowError):

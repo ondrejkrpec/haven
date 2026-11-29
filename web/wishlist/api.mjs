@@ -9,6 +9,9 @@ const messages = {
   conflict:'Položka se mezitím změnila. Otevři její aktuální detail a změnu zadej znovu.',
   not_found:'Položka nebo nákup už nejsou k dispozici. Obnov přehled.',
   invalid_request:'Zadané údaje nelze uložit. Zkontroluj cenu, množství a datum.',
+  offer_exists:'Nabídka z tohoto obchodu už u položky je.',
+  offer_unsupported:'Ceny z tohoto obchodu Haven zatím neumí sledovat.',
+  offer_limit:'K položce lze přidat nejvýše pět alternativních nabídek.',
   unavailable:'Výsledek se nepodařilo ověřit. Zkontroluj přehled; opakování stejného požadavku změnu nezdvojí.',
 };
 async function http(path, options = {}) {
@@ -65,6 +68,7 @@ export function toUI(entry) {
     availability:entry.latest_availability?.availability || observation?.availability || 'unknown',
     collection:entry.collection_status,collectionReason:entry.collection_reason,nextCollectionAt:entry.next_collection_at,
     image:entry.image,lastAttemptAt:entry.last_attempt_at,stats90:entry.stats90,stockChange:entry.stock_change,
+    offers:entry.offers || [],lowestOfferId:entry.lowest_offer_id,
     observations:latest?[latest]:[],purchases:[]};
 }
 export async function list() {
