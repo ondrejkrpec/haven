@@ -64,7 +64,8 @@ def collect(database=DATABASE, *, deferred_hosts=(), now=None):
             db.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
-            if db.execute("PRAGMA user_version").fetchone()[0] not in (5, 6, 7, 8, 9):
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (5, 6, 7, 8, 9, 10):
                 return result
             metadata = dict(db.execute("SELECT key,value FROM metadata WHERE key IN ('collection_last_scan','retention_last_run')"))
             # CASE prevents malformed historical usage from breaking the export.
@@ -81,6 +82,7 @@ def collect(database=DATABASE, *, deferred_hosts=(), now=None):
             usage.update(estimated_cost_usd=None, actual_cost_usd=None, quota_remaining=None)
             sources = []
             host_keys = ','.join('?' for _ in HOSTS)
+            enabled = "AND o.disabled_at IS NULL" if version >= 10 else ""
             for row in db.execute(f"""SELECT CASE WHEN o.shop_host IN ({host_keys}) THEN o.shop_host ELSE 'other' END AS shop_host,
                 COUNT(*) AS active_offers,
                 SUM(o.collection_status='ok') AS ok,
@@ -93,7 +95,7 @@ def collect(database=DATABASE, *, deferred_hosts=(), now=None):
                 MAX(o.last_attempt_at) AS last_attempt_utc, MAX(o.last_observed_at) AS last_observed_utc
                 FROM offers o JOIN entries e ON e.entry_id=o.entry_id AND e.owner_id=o.owner_id
                 LEFT JOIN collection_hosts h ON h.shop_host=o.shop_host
-                WHERE e.state='active' AND e.removed_at IS NULL
+                WHERE e.state='active' AND e.removed_at IS NULL {enabled}
                 GROUP BY 1""", (*HOSTS, now.isoformat(timespec="microseconds").replace("+00:00", "Z"),
                                 (now - timedelta(hours=1)).isoformat(timespec="microseconds").replace("+00:00", "Z"))):
                 source = dict(row)

@@ -6,6 +6,8 @@ import secrets
 import sqlite3
 
 
+MULTI_OFFER_SCHEMA = 10
+
 # Execute statements individually: executescript can commit an open transaction.
 MIGRATIONS = ((
     "CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -134,6 +136,31 @@ MIGRATIONS = ((
     "CHECK (category IN ('uncategorized','home','personal_care','gifts','kitchen','clothing','fitness'))",
     "UPDATE purchases SET category = category_v8",
     "ALTER TABLE purchases DROP COLUMN category_v8",
+), (
+    """CREATE TABLE offers_v10 (
+        offer_id TEXT PRIMARY KEY, entry_id TEXT NOT NULL, owner_id TEXT NOT NULL,
+        url TEXT NOT NULL, shop_host TEXT NOT NULL, url_sha256 TEXT NOT NULL,
+        collection_status TEXT NOT NULL CHECK (collection_status IN
+            ('pending', 'ok', 'blocked', 'unsupported', 'failed', 'stale')),
+        collection_generation INTEGER NOT NULL CHECK (collection_generation >= 1),
+        last_observed_at TEXT, next_collection_at TEXT NOT NULL DEFAULT '',
+        last_attempt_at TEXT, collection_reason TEXT, last_http_status INTEGER,
+        is_primary INTEGER NOT NULL DEFAULT 1 CHECK (is_primary IN (0, 1)),
+        disabled_at TEXT CHECK (disabled_at IS NULL OR is_primary = 0),
+        UNIQUE (entry_id, owner_id, url_sha256),
+        FOREIGN KEY (entry_id, owner_id) REFERENCES entries (entry_id, owner_id))""",
+    """INSERT INTO offers_v10 (
+        offer_id, entry_id, owner_id, url, shop_host, url_sha256, collection_status,
+        collection_generation, last_observed_at, next_collection_at, last_attempt_at,
+        collection_reason, last_http_status)
+        SELECT offer_id, entry_id, owner_id, url, shop_host, url_sha256, collection_status,
+        collection_generation, last_observed_at, next_collection_at, last_attempt_at,
+        collection_reason, last_http_status FROM offers""",
+    "DROP TABLE offers",
+    "ALTER TABLE offers_v10 RENAME TO offers",
+    "CREATE UNIQUE INDEX offers_primary ON offers (entry_id, owner_id) WHERE is_primary = 1",
+    """CREATE UNIQUE INDEX offers_active_shop ON offers (entry_id, owner_id, shop_host)
+        WHERE disabled_at IS NULL""",
 ))
 
 
@@ -143,10 +170,15 @@ class Store:
                                   autocommit=sqlite3.LEGACY_TRANSACTION_CONTROL)
         self.db.row_factory = sqlite3.Row
         try:
-            self.db.execute("PRAGMA foreign_keys = ON")
+            self.multiple_offers = len(MIGRATIONS) >= MULTI_OFFER_SCHEMA
+            initial_version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            rebuild = self.multiple_offers and initial_version < MULTI_OFFER_SCHEMA
+            # Rebuild the parent table without deleting or rebinding its dependent rows.
+            # SQLite requires changing foreign_keys before opening the transaction.
+            self.db.execute("PRAGMA foreign_keys = " + ("OFF" if rebuild else "ON"))
             self.db.execute("PRAGMA synchronous = FULL")
-            with self.transaction():
-                version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            with self.transaction() as db:
+                version = db.execute("PRAGMA user_version").fetchone()[0]
                 if version > len(MIGRATIONS):
                     raise ValueError("Unsupported wishlist database version")
                 if version == 0 and self.db.execute(
@@ -154,8 +186,10 @@ class Store:
                     raise ValueError("Not an empty wishlist database")
                 for index in range(version, len(MIGRATIONS)):
                     for statement in MIGRATIONS[index]:
-                        self.db.execute(statement)
-                    self.db.execute(f"PRAGMA user_version = {index + 1}")
+                        db.execute(statement)
+                    db.execute(f"PRAGMA user_version = {index + 1}")
+                if rebuild and db.execute("PRAGMA foreign_key_check").fetchone():
+                    raise ValueError("Wishlist migration violates a foreign key")
                 binding = json.dumps([bot_id, owner_id, timezone], separators=(",", ":"))
                 row = self.db.execute("SELECT value FROM metadata WHERE key = 'binding'").fetchone()
                 if row is None:
@@ -165,6 +199,8 @@ class Store:
                     raise ValueError("Wishlist database identity or timezone mismatch")
                 self.cursor_key = bytes.fromhex(self.db.execute(
                     "SELECT value FROM metadata WHERE key = 'cursor_key'").fetchone()[0])
+            if rebuild:
+                self.db.execute("PRAGMA foreign_keys = ON")
         except BaseException:
             self.close()
             raise

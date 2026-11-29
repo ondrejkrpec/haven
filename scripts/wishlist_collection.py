@@ -135,9 +135,11 @@ class Collection:
             db.execute("""INSERT INTO schedule_events (entry_id, entry_version, operation, occurred_at)
                 SELECT entry_id, version, 'pause_expired', ? FROM entries WHERE entry_id=?""",
                        (current, row["entry_id"]))
-        row = db.execute("""SELECT o.*, e.version AS entry_version FROM offers o JOIN entries e
+        enabled = "AND o.disabled_at IS NULL" if self.domain.store.multiple_offers else ""
+        row = db.execute(f"""SELECT o.*, e.version AS entry_version FROM offers o JOIN entries e
             ON e.entry_id=o.entry_id AND e.owner_id=o.owner_id
             WHERE e.owner_id=? AND e.state='active' AND e.removed_at IS NULL AND o.next_collection_at<=?
+            {enabled}
             AND NOT EXISTS (SELECT 1 FROM collection_hosts h WHERE h.shop_host=o.shop_host AND h.retry_at>?)
             AND NOT EXISTS (SELECT 1 FROM collection_jobs j WHERE j.offer_id=o.offer_id AND j.status='running')
             ORDER BY o.next_collection_at, e.sequence LIMIT 1""", (self.domain.owner_id, current, current)).fetchone()
@@ -174,6 +176,7 @@ class Collection:
             WHERE o.offer_id=? AND e.owner_id=?""", (row["offer_id"], self.domain.owner_id)).fetchone()
         if (row["status"] != "running" or offer is None
                 or offer["state"] != "active" or offer["removed_at"] is not None
+                or (self.domain.store.multiple_offers and offer["disabled_at"] is not None)
                 or offer["version"] != row["entry_version"]
                 or offer["collection_generation"] != row["generation"]
                 or offer["url_sha256"] != row["url_sha256"]

@@ -180,9 +180,10 @@ class Wishlist:
             return self.response(request_id, "unavailable")
 
     def _entry(self, db, entry_id):
-        row = db.execute("""SELECT e.*, o.*
+        primary = "AND o.is_primary=1" if self.store.multiple_offers else ""
+        row = db.execute(f"""SELECT e.*, o.*
             FROM entries e JOIN offers o ON o.entry_id = e.entry_id AND o.owner_id = e.owner_id
-            WHERE e.entry_id = ? AND e.owner_id = ?""", (entry_id, self.owner_id)).fetchone()
+            WHERE e.entry_id = ? AND e.owner_id = ? {primary}""", (entry_id, self.owner_id)).fetchone()
         if row is None:
             return None
         observation = None
@@ -191,7 +192,7 @@ class Wishlist:
                 FROM observations WHERE offer_id=? ORDER BY sequence DESC LIMIT 1""", (row["offer_id"],)).fetchone()
         record = {"next_collection_at": "", "last_attempt_at": None, "collection_reason": None,
                   "last_http_status": None, "removed_at": None,
-                  **{key: row[key] for key in row.keys() if key not in ("sequence", "owner_id")}}
+                  **{key: row[key] for key in row.keys() if key not in ("sequence", "owner_id", "is_primary", "disabled_at")}}
         overdue = (record["state"] == "active" and record["removed_at"] is None and record["next_collection_at"]
                    and instant(record["next_collection_at"]) + timedelta(hours=1) < self.clock())
         availability_row = db.execute("SELECT value FROM metadata WHERE key=?",

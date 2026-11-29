@@ -80,6 +80,68 @@ class WebDomainTests(unittest.TestCase):
         row = self.domain.store.db.execute("SELECT * FROM purchases").fetchone()
         self.assertEqual((row["reference_price"] - row["unit_price"]) * row["quantity"], 10000)
 
+    def test_confirmed_alternatives_are_collected_and_ranked_independently(self):
+        entry = self.add()
+        self.observe()
+        self.now += timedelta(minutes=1)
+        url = "https://www.fabini.cz/products/synthetic?variant=123"
+        args = {"entry_id": entry["entry_id"], "expected_version": entry["version"], "url": url}
+        self.assertEqual(self.call("add_offer", args | {"same_variant": False})["code"], "invalid_request")
+        self.assertEqual(self.call("add_offer", args | {"url": "https://shop.example.com/x", "same_variant": True})["code"],
+                         "offer_unsupported")
+        request_id = uuid4().hex
+        first = self.call("add_offer", args | {"same_variant": True}, request_id)
+        self.assertTrue(first["committed"])
+        self.assertEqual(self.call("add_offer", args | {"same_variant": True}, request_id), first)
+        alternative = first["data"]["offer_id"]
+        current = self.get(entry)
+        self.assertEqual(current["url"], entry["url"])
+        self.assertIsNone(current["lowest_offer_id"])
+        self.assertEqual(self.change("add_offer", entry, url=url, same_variant=True)["code"], "conflict")
+        self.assertEqual(self.change("add_offer", current, url=url, same_variant=True)["code"], "offer_exists")
+        self.observe("900.00")
+        current = self.get(entry)
+        self.assertEqual(current["lowest_offer_id"], alternative)
+        self.assertEqual([offer["current_price_cents"] for offer in current["offers"]], [100000, 90000])
+        self.assertEqual(self.call("history", {"entry_id": entry["entry_id"]})["data"]["history"][0]["cents"], 100000)
+
+        self.now += timedelta(days=1)
+        self.observe("1000.00")
+        self.observe(None, "out_of_stock")
+        current = self.get(entry)
+        self.assertIsNone(current["lowest_offer_id"])
+        self.assertEqual(current["offers"][1]["last_price_cents"], 90000)
+        self.assertIsNone(current["offers"][1]["current_price_cents"])
+        self.assertEqual(self.change("remove_offer", current, offer_id=current["offers"][0]["id"])["code"], "not_found")
+        self.assertTrue(self.change("remove_offer", current, offer_id=alternative)["committed"])
+        current = self.get(entry)
+        self.assertEqual(len(current["offers"]), 1)
+
+        self.now += timedelta(days=1)
+        self.observe()
+        collection = Collection(self.domain)
+        self.assertEqual(collection.handle({"protocol_version": 1, "operation": "collection.claim",
+                                            "claim_id": uuid4().hex})["code"], "idle")
+        attached = self.change("add_offer", current, url=url, same_variant=True)
+        self.assertEqual(attached["data"]["offer_id"], alternative)
+        current = self.get(entry)
+        self.assertIsNone(current["offers"][1]["current_price_cents"])
+        self.assertEqual(current["offers"][1]["last_price_cents"], 90000)
+
+    def test_removing_alternative_discards_its_in_flight_collection(self):
+        from tests.test_wishlist_collection import SUCCESS
+        entry = self.add()
+        self.observe()
+        attached = self.change("add_offer", entry, url="https://www.fabini.cz/products/synthetic", same_variant=True)
+        collection = Collection(self.domain)
+        admitted = collection.handle({"protocol_version": 1, "operation": "collection.claim", "claim_id": uuid4().hex})
+        self.assertEqual(admitted["job"]["offer_id"], attached["data"]["offer_id"])
+        self.change("remove_offer", self.get(entry), offer_id=admitted["job"]["offer_id"])
+        result = collection.handle({"protocol_version": 1, "operation": "collection.complete",
+                                    "job": admitted["job"], "result": SUCCESS})
+        self.assertEqual(result["code"], "stale")
+        self.assertEqual(self.domain.store.db.execute("SELECT COUNT(*) FROM observations").fetchone()[0], 1)
+
     def test_alza_backfill_reconstructs_stats_with_one_weight_per_day_and_internal_source(self):
         result = self.call("add", {"url": "https://www.alza.cz/synthetic-d100000000.htm"})
         entry_id = result["data"]["entry"]["entry_id"]
@@ -453,7 +515,8 @@ class RecoveryTests(unittest.TestCase):
             finally:
                 domain.close()
 
-            domain = Wishlist(path, **settings)
+            with patch("scripts.wishlist_store.MIGRATIONS", MIGRATIONS[:9]):
+                domain = Wishlist(path, **settings)
             try:
                 db = domain.store.db
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
@@ -472,6 +535,43 @@ class RecoveryTests(unittest.TestCase):
                     self.assertEqual(summary["total"]["count"], 1)
                 self.assertEqual(dict(db.execute("SELECT * FROM purchases ORDER BY sequence LIMIT 1").fetchone()),
                                  original[2])
+            finally:
+                domain.close()
+
+    def test_schema_ten_keeps_original_offer_identity_and_observations(self):
+        from tests.test_wishlist_collection import SUCCESS
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "state"
+            settings = dict(bot_id=BOT, owner_id=OWNER, web_enabled=True)
+            with patch("scripts.wishlist_store.MIGRATIONS", MIGRATIONS[:9]):
+                domain = Wishlist(path, **settings)
+            try:
+                request = {"protocol_version": 1, "request_id": uuid4().hex, "operation": "web.add",
+                           "arguments": {"url": "https://www.momenti.cz/synthetic"}}
+                entry = WebApplication(domain).handle(request)
+                self.assertTrue(entry["committed"])
+                collection = Collection(domain)
+                admission = collection.handle({"protocol_version": 1, "operation": "collection.claim",
+                                               "claim_id": uuid4().hex})
+                result = collection.handle({"protocol_version": 1, "operation": "collection.complete",
+                                            "job": admission["job"], "result": SUCCESS})
+                self.assertEqual(result["code"], "ok")
+                db = domain.store.db
+                offer = dict(db.execute("SELECT * FROM offers").fetchone())
+                job = dict(db.execute("SELECT * FROM collection_jobs").fetchone())
+                observation = dict(db.execute("SELECT * FROM observations").fetchone())
+            finally:
+                domain.close()
+            domain = Wishlist(path, **settings)
+            try:
+                db = domain.store.db
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
+                self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+                self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+                self.assertEqual(dict(db.execute("SELECT * FROM offers").fetchone()),
+                                 offer | {"is_primary": 1, "disabled_at": None})
+                self.assertEqual(dict(db.execute("SELECT * FROM collection_jobs").fetchone()), job)
+                self.assertEqual(dict(db.execute("SELECT * FROM observations").fetchone()), observation)
             finally:
                 domain.close()
 
