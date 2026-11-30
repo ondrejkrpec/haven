@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "source_revision": "b992a0e76876446be1b50645910a19e1e0e13e7e",
-  "checked_at_utc": "2026-11-29T17:07:09.520811+00:00",
+  "source_revision": "2c6b97e664a133e4aa28b88d0c68788158d0dbc4",
+  "checked_at_utc": "2026-11-30T08:07:41.232806+00:00",
   "files": [
     {
       "path": "_/css/site.css",
@@ -313,7 +313,7 @@
     },
     {
       "path": "haven/h1.9-backup-recovery.html",
-      "sha256": "ec4046a2c11fd93e8e0fd78dfc0f5edd440466c5ccfda6d908ec10a1997857ca"
+      "sha256": "1dab513aa7a14a3ac7693e84f9bd05806805fabc7aecda34653ad1206f0d622c"
     },
     {
       "path": "haven/h1.9-provider-options.html",
