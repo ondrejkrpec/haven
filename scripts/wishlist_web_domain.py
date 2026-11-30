@@ -11,10 +11,11 @@ import re
 import sqlite3
 from uuid import uuid4
 
-from scripts import wishlist_alza_history as alza_history
+from scripts import wishlist_alza_history as alza_history, wishlist_price_watch as price_watch
 from scripts.wishlist_collection import ADAPTERS
 from scripts.wishlist_contract import CATEGORIES, COMMAND_VALIDATOR
 from scripts.wishlist_domain import canonical, digest, instant, source_host, stamp
+from scripts.wishlist_price_watch import cents
 from scripts.wishlist_socket import PeerServer
 
 ENTRY = re.compile(r"wi_[a-f0-9]{32}\Z")
@@ -131,12 +132,6 @@ def activate(domain):
             purchase_mode=coalesce(purchase_mode,'once'), classification='complete',
             version=version+1, lifecycle_revision=lifecycle_revision+1 WHERE owner_id=?""", (domain.owner_id,))
         db.execute("INSERT INTO metadata VALUES ('web_features_enabled', ?)", (stamp(domain.clock()),))
-
-
-def cents(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,8}(?:[.,][0-9]{1,2})?", value):
-        raise ValueError("price")
-    return int(Decimal(value.replace(",", ".")) * 100)
 
 
 def imported_prices(domain, db, entry):
@@ -262,31 +257,8 @@ class WebApplication:
                 "stats90": stats(self.domain, db, entry, self.domain.clock(), include_change=True)}
 
     def offers(self, db, entry):
-        now = self.domain.clock()
-        offers = []
-        for row in db.execute("""SELECT o.offer_id, o.url, o.is_primary, o.collection_status, o.next_collection_at,
-            o.last_attempt_at, p.observed_at, p.price, p.availability, m.value AS stock
-            FROM offers o
-            LEFT JOIN observations p ON p.sequence=(SELECT MAX(sequence) FROM observations WHERE offer_id=o.offer_id)
-            LEFT JOIN metadata m ON m.key='collection_availability:' || o.offer_id
-            WHERE o.entry_id=? AND o.owner_id=? AND o.disabled_at IS NULL
-            ORDER BY o.is_primary DESC, o.offer_id""", (entry["entry_id"], self.domain.owner_id)):
-            stock = json.loads(row["stock"]) if row["stock"] else {}
-            checked_at = stock.get("checked_at")
-            if row["observed_at"] and (not checked_at or instant(row["observed_at"]) > instant(checked_at)):
-                checked_at, stock = row["observed_at"], {"availability": row["availability"]}
-            availability = stock.get("availability", "unknown")
-            status = row["collection_status"]
-            if (entry["state"] == "active" and row["next_collection_at"]
-                    and instant(row["next_collection_at"]) + timedelta(hours=1) < now):
-                status = "stale"
-            last_price = cents(row["price"]) if row["price"] is not None else None
-            current_price = last_price if (entry["state"] == "active" and status == "ok"
-                                           and row["observed_at"] == row["last_attempt_at"]
-                                           and availability not in ("out_of_stock", "discontinued")) else None
-            offers.append({"id": row["offer_id"], "url": row["url"], "primary": bool(row["is_primary"]),
-                           "status": status, "availability": availability, "checked_at": checked_at,
-                           "last_price_cents": last_price, "current_price_cents": current_price})
+        offers = [offer for offer, _ in price_watch.offers(
+            db, self.domain.owner_id, entry["entry_id"], entry["state"] == "active", self.domain.clock())]
         current = [offer for offer in offers if offer["current_price_cents"] is not None]
         lowest = min(current, key=lambda offer: offer["current_price_cents"]) if len(current) >= 2 else None
         return {"offers": offers, "lowest_offer_id": lowest["id"] if lowest else None}
@@ -347,10 +319,13 @@ class WebApplication:
                 raise ValueError("web_request")
             request_id = digest(["web", self.domain.owner_id, request["request_id"]])
             operation, args = request["operation"][4:], request["arguments"]
-            read = operation in ("list", "get", "history", "purchases", "statistics", "photo")
+            read = operation in ("list", "get", "history", "purchases", "statistics", "photo", "notifications")
             with self.domain.store.transaction() as db:
                 if read:
                     return self.read(db, request_id, operation, args)
+                if operation == "read_notification" and self.domain.store.price_watch:
+                    marked = price_watch.mark_read(db, self.domain.owner_id, args, self.domain.clock())
+                    return self.domain.response(request_id, "ok" if marked else "not_found")
                 previous = db.execute("SELECT * FROM receipts WHERE request_id=? AND owner_id=?", (request_id, self.domain.owner_id)).fetchone()
                 fingerprint = digest({"operation": operation, "arguments": args})
                 if previous:
@@ -374,6 +349,8 @@ class WebApplication:
             return self.domain.response(request_id, "unavailable")
 
     def read(self, db, request_id, operation, args):
+        if operation == "notifications" and self.domain.store.price_watch:
+            return self.domain.response(request_id, "ok", data=price_watch.inbox(db, self.domain.owner_id, args))
         if operation == "statistics":
             return self.domain.response(request_id, "ok", data=statistics(self.domain, db, args))
         if operation == "list":
@@ -401,6 +378,8 @@ class WebApplication:
             projected = self.project(db, entry)
             if self.domain.store.multiple_offers:
                 projected.update(self.offers(db, entry))
+            if self.domain.store.price_watch:
+                projected["price_watch_target_cents"] = price_watch.target(db, self.domain.owner_id, entry["entry_id"])
             data = {"entry": projected}
         else:
             data = self.page(db, operation, entry, args)
@@ -421,7 +400,8 @@ class WebApplication:
             result = self.domain._command(db, request_id, command["operation"], args, self.domain.clock())
         else:
             allowed = {"refresh": set(), "correct_purchase": {"purchase_id", "unit_price", "quantity", "purchase_date"},
-                       "void_purchase": {"purchase_id"}, "add_offer": {"url", "same_variant"}, "remove_offer": {"offer_id"}}
+                       "void_purchase": {"purchase_id"}, "set_price_watch": {"target_cents"},
+                       "add_offer": {"url", "same_variant"}, "remove_offer": {"offer_id"}}
             if operation not in allowed or set(args) - {"entry_id", "expected_version"} - allowed[operation]:
                 raise ValueError("operation")
             if not ENTRY.fullmatch(args.get("entry_id", "")) or type(args.get("expected_version")) is not int:
@@ -431,6 +411,20 @@ class WebApplication:
                 return self.domain.response(request_id, "not_found")
             if entry["version"] != args["expected_version"]:
                 return self.domain.response(request_id, "conflict")
+            if operation == "set_price_watch" and self.domain.store.price_watch:
+                if entry["state"] != "active" or "target_cents" not in args:
+                    raise ValueError("price_watch_entry")
+                owner, entry_id = self.domain.owner_id, entry["entry_id"]
+                changed = price_watch.set_target(db, owner, entry_id, args["target_cents"])
+                version = entry["version"]
+                if changed:
+                    db.execute("UPDATE entries SET version=version+1,updated_at=? WHERE owner_id=? AND entry_id=?",
+                               (stamp(self.domain.clock()), owner, entry_id))
+                    version += 1
+                return self.domain.response(request_id, "ok", committed=changed, entry_id=entry_id, version=version,
+                                            data={"price_watch_target_cents": args["target_cents"]})
+            if operation == "set_price_watch":
+                raise ValueError("price_watch_disabled")
             if operation == "refresh":
                 return self.refresh(db, request_id, entry)
             if operation in ("add_offer", "remove_offer"):

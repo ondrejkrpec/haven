@@ -10,9 +10,10 @@ import tempfile
 MODULES = ("wishlist_store", "wishlist_domain", "wishlist_contract", "wishlist_protocol", "wishlist_socket",
            "wishlist_service", "wishlist_web_domain", "wishlist_web_gateway", "wishlist_dependencies",
            "wishlist_operations", "wishlist_observability", "wishlist_language", "wishlist_language_contract",
-           "wishlist_model", "wishlist_telegram", "wishlist_collection", "wishlist_media", "wishlist_alza_history")
+           "wishlist_model", "wishlist_telegram", "wishlist_collection", "wishlist_price_watch", "wishlist_media", "wishlist_alza_history")
 FILES = (
     *(f"{root}/scripts/{module}.py" for root in ("/opt/haven-wishlist", "/var/lib/haven/haven-tools") for module in MODULES),
+    "/var/lib/haven/haven-tools/scripts/wishlist_notify.py",
     *(f"/opt/haven-wishlist/scripts/{module}.py" for module in
       ("wishlist_product_preview", "wishlist_collector", "wishlist_fetch", "wishlist_extract",
        "wishlist_interpreter", "wishlist_model", "wishlist_intimissimi")),
@@ -24,6 +25,7 @@ FILES = (
     *(f"/etc/systemd/system/{name}" for name in (
         "haven-wishlist.service", "haven-wishlist-web.service", "haven-wishlist-web.socket",
         "haven-wishlist-collector.path", "haven-wishlist-preview.service", "haven-wishlist-language.service",
+        "haven-wishlist-notify.service",
     )),
     *(f"/opt/haven-wishlist/web/wishlist/{name}" for name in (
         "index.html", "styles.css", "app.mjs", "model.mjs", "api.mjs",

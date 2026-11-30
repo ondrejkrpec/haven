@@ -8,6 +8,7 @@ import sqlite3
 from uuid import uuid4
 
 from scripts import wishlist_alza_history as alza_history
+from scripts import wishlist_price_watch as price_watch
 from scripts.wishlist_domain import canonical, digest, instant, stamp
 from scripts.wishlist_extract import AVAILABILITY, amount
 
@@ -236,6 +237,8 @@ class Collection:
             last_attempt_at=?, next_collection_at=? WHERE offer_id=?""",
                    (result["status"], result["reason"], result["http_status"], current,
                     stamp(now + timedelta(seconds=max(DAY, result["retry_after"]))), row["offer_id"]))
+        if result["status"] == "ok" and self.domain.web_enabled and self.domain.store.price_watch:
+            price_watch.observe(db, offer, result["offer"], now)
         if result["http_status"] == 429 or result["retry_after"]:
             retry_at = stamp(now + timedelta(seconds=max(DAY, result["retry_after"])))
             db.execute("""INSERT INTO collection_hosts VALUES (?, ?) ON CONFLICT(shop_host)

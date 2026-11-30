@@ -1,0 +1,38 @@
+[Unit]
+Description=Haven wishlist alerts through Nora's Telegram bot
+After=haven.service haven-wishlist.service
+Requisite=haven.service haven-wishlist.service
+PartOf=haven.service haven-wishlist.service
+
+[Service]
+Type=exec
+User=haven
+Group=haven
+SupplementaryGroups=haven-wishlist-ingress
+WorkingDirectory=/var/lib/haven/haven-tools
+Environment=PYTHONPATH=/var/lib/haven/haven-tools:/var/lib/haven/haven-tools/vendor
+ExecStart=/usr/bin/python3 -B -m scripts.wishlist_notify --service-uid {{ haven_web_domain_uid }} --origin {{ haven_wishlist_web_origin }}
+Restart=on-failure
+RestartSec=15
+RestartPreventExitStatus=78
+TimeoutStopSec=5
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=-/var/lib/haven-wishlist -/var/lib/haven-language -/var/lib/haven-backup -/etc/haven-backup
+MemoryMax=96M
+TasksMax=16
+StandardOutput=journal
+StandardError=null
+
+[Install]
+WantedBy=haven.service

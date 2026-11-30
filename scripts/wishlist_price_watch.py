@@ -1,0 +1,171 @@
+"""Verified price crossings and a durable, single-owner notification queue."""
+
+from datetime import timedelta
+from decimal import Decimal
+import json
+import re
+import sqlite3
+from uuid import uuid4
+
+from scripts.wishlist_domain import instant, stamp
+
+MAX_CENTS = 9999999999
+PAGE_SIZE = 20
+UNAVAILABLE_STOCK = ("out_of_stock", "discontinued")
+ALERT_FIELDS = "id,entry_id,observed_at,label,shop,price_cents,target_cents"
+
+
+def cents(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,8}(?:[.,][0-9]{1,2})?", value):
+        raise ValueError("price")
+    return int(Decimal(value.replace(",", ".")) * 100)
+
+
+def offers(db, owner, entry_id, active, now):
+    """Share the verified current price with the item detail and the watcher."""
+    for row in db.execute("""SELECT o.offer_id, o.url, o.is_primary, o.collection_status, o.next_collection_at,
+        o.last_attempt_at, p.observed_at, p.price, p.availability, m.value AS stock
+        FROM offers o
+        LEFT JOIN observations p ON p.sequence=(SELECT MAX(sequence) FROM observations WHERE offer_id=o.offer_id)
+        LEFT JOIN metadata m ON m.key='collection_availability:' || o.offer_id
+        WHERE o.entry_id=? AND o.owner_id=? AND o.disabled_at IS NULL
+        ORDER BY o.is_primary DESC, o.offer_id""", (entry_id, owner)):
+        stock = json.loads(row["stock"]) if row["stock"] else {}
+        checked_at = stock.get("checked_at")
+        if row["observed_at"] and (not checked_at or instant(row["observed_at"]) > instant(checked_at)):
+            checked_at, stock = row["observed_at"], {"availability": row["availability"]}
+        availability = stock.get("availability", "unknown")
+        status = row["collection_status"]
+        if active and row["next_collection_at"] and instant(row["next_collection_at"]) + timedelta(hours=1) < now:
+            status = "stale"
+        last_price = cents(row["price"]) if row["price"] is not None else None
+        verified = active and status == "ok" and checked_at is not None and checked_at == row["last_attempt_at"]
+        current_price = last_price if (verified and row["observed_at"] == row["last_attempt_at"]
+                                       and availability not in UNAVAILABLE_STOCK) else None
+        conclusive = (current_price is not None or status == "unsupported"
+                      or verified and availability in UNAVAILABLE_STOCK)
+        yield ({"id": row["offer_id"], "url": row["url"], "primary": bool(row["is_primary"]),
+                "status": status, "availability": availability, "checked_at": checked_at,
+                "last_price_cents": last_price, "current_price_cents": current_price}, conclusive)
+
+
+def target(db, owner, entry_id):
+    row = db.execute("SELECT target_cents FROM price_watches WHERE owner_id=? AND entry_id=?",
+                     (owner, entry_id)).fetchone()
+    return row[0] if row else None
+
+
+def set_target(db, owner, entry_id, value):
+    if value is not None and (type(value) is not int or not 1 <= value <= MAX_CENTS):
+        raise ValueError("price_watch_target")
+    if value == target(db, owner, entry_id):
+        return False
+    if value is None:
+        db.execute("DELETE FROM price_watches WHERE owner_id=? AND entry_id=?", (owner, entry_id))
+    else:
+        db.execute("""INSERT INTO price_watches (owner_id,entry_id,target_cents,armed) VALUES (?,?,?,1)
+            ON CONFLICT(entry_id) DO UPDATE SET target_cents=excluded.target_cents,armed=1""", (owner, entry_id, value))
+    return True
+
+
+def observe(db, shop, candidate, now):
+    """Called in the transaction that accepts a verified collection result."""
+    owner, entry_id = shop["owner_id"], shop["entry_id"]
+    watch = db.execute("""SELECT w.target_cents,w.armed,e.label,e.notifications_muted_until
+        FROM price_watches w JOIN entries e ON e.entry_id=w.entry_id AND e.owner_id=w.owner_id
+        WHERE w.entry_id=? AND w.owner_id=?""", (entry_id, owner)).fetchone()
+    if watch is None:
+        return
+    limit = watch["target_cents"]
+    prices = list(offers(db, owner, entry_id, True, now))
+    current = [(offer["current_price_cents"], offer["id"]) for offer, _ in prices
+               if offer["current_price_cents"] is not None]
+    if not current:
+        return
+    if not watch["armed"]:
+        if min(current)[0] >= limit and all(conclusive for _, conclusive in prices):
+            db.execute("UPDATE price_watches SET armed=1 WHERE owner_id=? AND entry_id=?", (owner, entry_id))
+        return
+    # A fresh observation must itself qualify. Cached prices, imported history
+    # and failed collection attempts cannot create a crossing.
+    price = next((value for value, offer_id in current if offer_id == shop["offer_id"]), None)
+    muted = watch["notifications_muted_until"]
+    if price is None or price >= limit or (muted and instant(muted) > now):
+        return
+    at = stamp(now)
+    db.execute("""INSERT INTO price_alerts (owner_id,entry_id,observed_at,label,shop,price_cents,target_cents,telegram_after)
+        VALUES (?,?,?,?,?,?,?,?)""", (owner, entry_id, at, watch["label"] or candidate["name"], shop["shop_host"], price, limit, at))
+    db.execute("UPDATE price_watches SET armed=0 WHERE owner_id=? AND entry_id=?", (owner, entry_id))
+
+
+def notification_id(value):
+    if type(value) is not int or not 0 < value <= 2**53 - 1:
+        raise ValueError("notification_id")
+    return value
+
+
+def inbox(db, owner, args):
+    if set(args) - {"before"}:
+        raise ValueError("notifications_arguments")
+    before = notification_id(args["before"]) if "before" in args else 2**63 - 1
+    rows = db.execute(f"""SELECT {ALERT_FIELDS}, read_at FROM price_alerts
+        WHERE owner_id=? AND id<? ORDER BY id DESC LIMIT ?""", (owner, before, PAGE_SIZE + 1)).fetchall()
+    unread = db.execute("SELECT COUNT(*) FROM price_alerts WHERE owner_id=? AND read_at IS NULL", (owner,)).fetchone()[0]
+    return {"alerts": [dict(row) for row in rows[:PAGE_SIZE]], "unread": unread,
+            "next_before": rows[PAGE_SIZE - 1]["id"] if len(rows) > PAGE_SIZE else None}
+
+
+def mark_read(db, owner, args, now):
+    if set(args) != {"id"}:
+        raise ValueError("notification_arguments")
+    return db.execute("""UPDATE price_alerts SET read_at=coalesce(read_at,?) WHERE owner_id=? AND id=?""",
+                      (stamp(now), owner, notification_id(args["id"]))).rowcount == 1
+
+
+def telegram_request(domain, request):
+    """Only exposed on the existing coordinator-UID ingress socket."""
+    code = "invalid_request"
+    response = {"protocol_version": 1}
+    if not domain.web_enabled or not domain.store.price_watch:
+        return {**response, "code": "denied"}
+    try:
+        if type(request.get("protocol_version")) is not int or request["protocol_version"] != 1:
+            raise ValueError("notification_protocol")
+        now, owner = domain.clock(), domain.owner_id
+        with domain.store.transaction() as db:
+            if request["operation"] == "notification.claim" and set(request) == {"protocol_version", "operation"}:
+                at = stamp(now)
+                # Telegram has no idempotency key. A lost acknowledgement or a
+                # killed process is ambiguous, so don't send the same alert again.
+                db.execute("""UPDATE price_alerts SET telegram_state='uncertain',telegram_attempt=NULL
+                    WHERE owner_id=? AND telegram_state='sending' AND telegram_after<=?""", (owner, at))
+                if db.execute("SELECT 1 FROM price_alerts WHERE owner_id=? AND telegram_state='sending'", (owner,)).fetchone():
+                    return {**response, "code": "empty"}
+                row = db.execute(f"""SELECT {ALERT_FIELDS},telegram_after FROM price_alerts
+                    WHERE owner_id=? AND telegram_state='pending' ORDER BY id LIMIT 1""", (owner,)).fetchone()
+                if row is None or row["telegram_after"] > at:
+                    return {**response, "code": "empty"}
+                attempt = uuid4().hex
+                db.execute("UPDATE price_alerts SET telegram_state='sending',telegram_after=?,telegram_attempt=? WHERE id=?",
+                           (stamp(now + timedelta(seconds=60)), attempt, row["id"]))
+                alert = dict(row)
+                del alert["telegram_after"]
+                return {**response, "code": "ok", "alert": alert, "attempt": attempt,
+                        "bot_id": domain.bot_id, "owner_id": owner}
+            if request["operation"] == "notification.finish" and set(request) == {
+                    "protocol_version", "operation", "id", "attempt", "status", "retry_after"}:
+                alert_id, attempt = notification_id(request["id"]), request["attempt"]
+                state, delay = request["status"], request["retry_after"]
+                if (not isinstance(attempt, str) or not re.fullmatch(r"[0-9a-f]{32}", attempt)
+                        or type(delay) is not int or not (state == "pending" and 1 <= delay <= 86400
+                                                         or state in ("sent", "failed", "uncertain") and delay == 0)):
+                    raise ValueError("notification_result")
+                updated = db.execute("""UPDATE price_alerts SET telegram_state=?,telegram_after=?,telegram_attempt=NULL
+                    WHERE owner_id=? AND id=? AND telegram_state='sending' AND telegram_attempt=?""",
+                    (state, stamp(now + timedelta(seconds=delay)), owner, alert_id, attempt))
+                code = "ok" if updated.rowcount else "stale"
+    except (KeyError, TypeError, ValueError):
+        pass
+    except sqlite3.Error:
+        code = "unavailable"
+    return {**response, "code": code}

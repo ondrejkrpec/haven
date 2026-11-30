@@ -1,0 +1,15 @@
+= ADR 0020: Store wishlist price alerts before delivering them
+
+Status: implemented for the owner-only web wishlist. Live delivery is subject to separate deployment and verification.
+
+== Decision
+
+Schema 11 adds one current target per item and one durable alert per verified crossing. The existing collector and domain writer save an alert and disarm the watch in the same SQLite transaction as the accepted observation. A later verified lowest price at or above the threshold rearms the watch. Failed, stale and still-pending offers cannot establish the rebound. Imported historical prices inform the chart and target guidance; only a current observation can trigger an alert.
+
+The same row serves as the owner's in-app notification and Telegram delivery record. The web gateway uses the existing owner-authenticated API for watch settings and read status. The companion `haven-wishlist-notify.service` runs under the existing coordinator identity. It leases pending alerts over the peer-authenticated ingress socket and uses Nora's enrolled bot credential to send plain text to the private owner chat. The receiving ID comes from the bound domain configuration. The sender cannot open the wishlist database, starts no Telegram poller and invokes no model.
+
+== Recovery
+
+An acknowledged Telegram rate limit delays the queued send. An ambiguous network outcome or an expired send lease is recorded as uncertain because Telegram's https://core.telegram.org/bots/api#sendmessage[sendMessage API] provides no idempotency key. Those events stay readable in Haven and are never automatically sent a second time. A successful send establishes Telegram's acceptance of the message; an in-app read is a separate owner action.
+
+The sender follows the coordinator through a backup pause. A restore for verification stays isolated from Telegram, because replaying a pre-send database snapshot on another active host could repeat an alert. Schema 10 code cannot open schema 11 state. Recovery must use matching code and database versions as described in link:../wishlist-operations.adoc[wishlist operations].

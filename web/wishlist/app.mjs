@@ -38,6 +38,7 @@ const paths = {
   sliders:'M4 7h16M4 17h16M8 4v6m8 4v6', bag:'M5 8h14l1 12H4L5 8Zm4 0V6a3 3 0 0 1 6 0v2',
   repeat:'m17 2 4 4-4 4M3 11V8a2 2 0 0 1 2-2h16M7 22l-4-4 4-4M21 13v3a2 2 0 0 1-2 2H3',
   muted:'M18 8a6 6 0 0 0-10-4M6 6a6 6 0 0 0 0 2c0 7-3 7-3 9h14M10 21h4M3 3l18 18',
+  bell:'M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4',
   info:'M12 11v6M12 7h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z',
   edit:'m16 3 5 5-12 12-6 1 1-6Z', trash:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7',
   refresh:'M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 14 6M4 12a8 8 0 0 0 14 6', restore:'M3 3v6h6M3 9a9 9 0 1 1 1 9',
@@ -94,6 +95,8 @@ let editorInitialValues;
 let previewTimer, previewRequest, suggestedName = '', suggestedCategory = '';
 const pendingActions = new Map(), refreshing = new Set();
 let toastReturn, highlightedId, highlightTimer;
+let watchDraft = null, watchView = null, watchError = '', watchRequest = null, watchBusy = null;
+let inbox = null, inboxFailed = false, inboxGeneration = 0;
 const rendered = new WeakMap();
 const failedCheck = entry => ['failed','blocked','stale'].includes(entry.collection);
 
@@ -302,14 +305,20 @@ function row(entry, measured) {
 }
 
 function openDetail(id) {
-  if (!entryById(id)) return;
+  if (!live && !entryById(id)) return;
+  const path = overviewPath + 'items/' + id;
+  if (selected) {
+    window.history.replaceState(window.history.state, '', path);
+    showRoute();
+    return;
+  }
   window.history.replaceState({
     scroll:window.scrollY,
     filters:filters(),
     expanded:$('#more-filters').open,
     focus:focusSelector(document.activeElement),
   }, '', location.href);
-  window.history.pushState({fromWishlist:true}, '', overviewPath + 'items/' + id);
+  window.history.pushState({fromWishlist:true}, '', path);
   showRoute();
 }
 
@@ -339,6 +348,9 @@ function showRoute() {
     return;
   }
   range = 90;
+  watchDraft = null;
+  watchError = '';
+  watchRequest = null;
   detailError = null;
   $('#detail-content').replaceChildren();
   setText($('#detail-announcement'), '');
@@ -491,6 +503,140 @@ function renderOffers(entry) {
   </section>`;
 }
 
+function watchPrice(value) {
+  try {
+    const target = parseMoney(value.replace(/[ \u00a0\u202f]/g, ''));
+    return target > 0 ? target : null;
+  } catch {
+    return null;
+  }
+}
+
+function watchMessage(value, {current, history}) {
+  const limit = watchPrice(value);
+  let saving = '';
+  if (current != null && limit != null) {
+    if (current > limit) {
+      const percent = new Intl.NumberFormat('cs-CZ', {maximumFractionDigits:1}).format((current - limit) / current * 100);
+      saving = `Při téhle ceně ušetříš ${money(current - limit)} (${percent} %). `;
+    } else if (current < limit) saving = 'Aktuální cena už je pod limitem. ';
+    else saving = 'Aktuální cena je právě na limitu. ';
+  }
+  if (history.minimum == null) return saving + 'Zatím chybí cenová historie za posledních 90 dní.';
+  if (limit == null) return saving + `Nejnižší naměřená cena za 90 dní byla ${money(history.minimum)}.`;
+  const previouslyBelow = history.daily.findLast(day => day.minimum < limit);
+  if (previouslyBelow) return saving + `Pod limit se cena dostala naposledy ${calendarDate(previouslyBelow.date)}. ` +
+    `Nejnižší naměřená cena za 90 dní byla ${money(history.minimum)}.`;
+  if (history.daily.length < 2) return saving + `Zatím máme cenu z jediného dne (${money(history.minimum)}).`;
+  const difference = history.minimum - limit;
+  if (!difference) return saving + `Za 90 dní se cena dostala právě na ${money(limit)}. Hlídání se ozve při ceně pod limitem.`;
+  return saving + `Limit je o ${money(difference)} níž než nejnižší naměřená cena za 90 dní (${money(history.minimum)}).`;
+}
+
+const watchInputValue = value => value == null ? '' : numberFormat.format(value / 100);
+const sliderPosition = (value, min, max) => Math.min(100, Math.max(0, Math.round((value - min) / (max - min) * 100)));
+function sliderPrice(position, min, max) {
+  if (position === 0) return min;
+  if (position === 100) return max;
+  const value = min + (max - min) * position / 100;
+  return max - min >= 10000 ? Math.round(value / 100) * 100 : Math.round(value);
+}
+
+function renderPriceWatch(entry, now) {
+  if (!live || entry.state !== 'active' || entry.removedAt || entry.priceWatchTarget === undefined) return '';
+  const current = entry.offers.reduce((best, offer) => offer.current_price_cents == null ? best :
+    Math.min(best, offer.current_price_cents), Infinity);
+  const history = priceHistory(entry.priceHistories || [entry.observations], now, 90);
+  const saved = entry.priceWatchTarget, busy = watchBusy === entry.id;
+  const suggested = Number.isFinite(current) && current > 1 ? Math.max(1, Math.floor(current * .93 / 100) * 100) : null;
+  const text = watchDraft ?? watchInputValue(saved ?? suggested);
+  const min = Number.isFinite(current) ? Math.max(1, Math.floor(Math.min(current * .7, history.minimum ?? current) / 100) * 100) : null;
+  watchView = {current:Number.isFinite(current) ? current : null, history, min};
+  const slider = min != null && min < current ? sliderPosition(watchPrice(text) ?? suggested ?? min, min, current) : null;
+  return `<section class="price-watch" aria-labelledby="price-watch-title">
+    <h3 id="price-watch-title" tabindex="-1">Hlídat cenu</h3>
+    <div class="watch-current"><span>Nejnižší ověřená cena</span><strong>${watchView.current == null ? 'Zatím neověřena' : money(current)}</strong></div>
+    <form id="price-watch-form" novalidate>
+      <label for="watch-price">Upozorni mě při ceně pod<span class="sr-only"> (v korunách)</span></label>
+      <div class="watch-input"><input id="watch-price" inputmode="decimal" maxlength="16" required
+        aria-describedby="watch-message watch-error" aria-invalid="${Boolean(watchError)}" value="${escape(text)}" ${busy ? 'disabled' : ''}><span aria-hidden="true">Kč</span></div>
+      ${slider != null ? `<input id="watch-range" type="range" min="0" max="100" step="1"
+        value="${slider}" aria-label="Nastavit cenový limit posuvníkem" aria-valuetext="${money(sliderPrice(slider, min, current))}" ${busy ? 'disabled' : ''}>
+        <div class="watch-range-labels" aria-hidden="true"><span>${money(min)}</span><span>${money(current)}</span></div>` : ''}
+      <p class="watch-message" id="watch-message">${escape(watchMessage(text, watchView))}</p>
+      <p class="watch-error" id="watch-error" role="alert" ${watchError ? '' : 'hidden'}>${escape(watchError)}</p>
+      <div class="watch-actions"><button id="watch-save" type="submit" class="button primary" ${busy ? 'disabled' : ''}>
+        ${icon('bell')} ${busy ? 'Ukládám…' : saved != null ? 'Uložit limit' : 'Zapnout hlídání'}</button>
+        ${saved != null ? `<button type="button" id="watch-stop" class="text-button" ${busy ? 'disabled' : ''}>Vypnout</button>` : ''}</div>
+    </form>
+    <p class="watch-delivery">${saved == null ? 'Upozornění v Havenu a od Nory na Telegramu.' :
+      `<strong>Hlídání zapnuté pod ${money(saved)}.</strong> V Havenu a na Telegramu.`}</p>
+  </section>`;
+}
+
+function watchInput(event) {
+  if (!['watch-price', 'watch-range'].includes(event.target.id)) return;
+  const field = $('#watch-price'), slider = $('#watch-range');
+  const {min, current} = watchView;
+  if (event.target === slider) field.value = watchInputValue(sliderPrice(Number(slider.value), min, current));
+  watchDraft = field.value;
+  watchError = '';
+  field.setAttribute('aria-invalid', 'false');
+  $('#watch-error').hidden = true;
+  if (slider) {
+    const target = watchPrice(watchDraft);
+    if (target != null) slider.value = String(sliderPosition(target, min, current));
+    slider.setAttribute('aria-valuetext', money(sliderPrice(Number(slider.value), min, current)));
+  }
+  setText($('#watch-message'), watchMessage(watchDraft, watchView));
+}
+
+async function savePriceWatch(disable = false) {
+  const entry = entryById(selected), field = $('#watch-price');
+  if (!entry || !field || watchBusy) return;
+  const target = disable ? null : watchPrice(field.value);
+  if (!disable && target == null) {
+    watchError = 'Zadej kladnou cenu v Kč, nejvýše na dvě desetinná místa.';
+    field.setAttribute('aria-invalid', 'true');
+    $('#watch-error').hidden = false;
+    setText($('#watch-error'), watchError);
+    field.focus();
+    return;
+  }
+  const id = entry.id;
+  if (watchRequest?.args.entry_id !== id || watchRequest.args.target_cents !== target) {
+    watchRequest = {id:api.requestId(), args:{entry_id:id, expected_version:entry.version, target_cents:target}};
+  }
+  const request = watchRequest;
+  watchBusy = id;
+  watchError = '';
+  renderDetail();
+  let success = false;
+  try {
+    const result = await api.command('set_price_watch', request.args, request.id);
+    if (selected === id) {
+      detailGeneration++;
+      Object.assign(entryById(id), {version:result.version, priceWatchTarget:result.data.price_watch_target_cents});
+      watchDraft = null;
+      watchRequest = null;
+      success = true;
+    }
+  } catch (error) {
+    if (selected === id) {
+      watchError = error.code === 'conflict' ? 'Limit nebo položka se mezitím změnily. Zkontroluj údaje a ulož je znovu.' : error.message;
+      if (!error.uncertain) watchRequest = null;
+      if (error.code === 'conflict') await loadDetail(id);
+    }
+  } finally {
+    watchBusy = null;
+    if (selected === id) {
+      renderDetail();
+      $('#watch-save')?.focus({preventScroll:true});
+      if (success) toast(disable ? 'Hlídání ceny je vypnuté.' : 'Cenový limit je uložený.');
+    }
+  }
+}
+
 function renderDetail() {
   const entry = entryById(selected);
   const back = `<a class="detail-back text-button" id="detail-close" data-action="back" href="${overviewPath}">${icon('back')} Zpět na wishlist</a>`;
@@ -510,6 +656,7 @@ function renderDetail() {
   const edit = `<button type="button" class="text-button" data-action="edit" data-id="${id}">${icon('edit')} Upravit</button>`;
   const comparisonText = current != null && stats.percentage != null && Math.abs(stats.percentage) >= 0.05
     ? `<p class="detail-reference">${escape(comparison(stats))} vůči 90dennímu průměru obchodu</p>` : '';
+  const watch = renderPriceWatch(entry, now);
   renderMarkup($('#detail-content'), `<div class="detail-nav">${back}${entry.removedAt ? '' : edit}</div>
     <div class="detail-product">${thumbnail(entry.image, {large:true})}<div>
       <h1 id="detail-title" tabindex="-1">${escape(entry.name)}</h1>
@@ -532,13 +679,14 @@ function renderDetail() {
       <a class="button primary" id="open-shop" href="${escape(entry.url)}" target="_blank" rel="noopener noreferrer">Otevřít v obchodě ${icon('external')}</a>
       ${entry.removedAt ? `<button type="button" class="button secondary" data-action="restore" data-id="${id}">${icon('restore')} Obnovit položku</button>` :
         (entry.state === 'active' ? `<button type="button" class="button secondary" data-action="purchase" data-id="${id}">${icon('bag')} Zapsat nákup</button>` : '')}
+      ${watch ? `<a class="text-button jump-watch" href="#price-watch-title">${icon('bell')} ${entry.priceWatchTarget == null ? 'Hlídat cenu' : 'Cenový limit'}</a>` : ''}
     </div>
     ${days ? `<div class="detail-quiet">Upozornění pozastavena ještě ${days} dní.<button type="button" class="text-button" data-action="unmute" data-id="${id}">Obnovit</button></div>` : ''}
-    <section class="detail-section" aria-labelledby="price-history-title">
+    <div class="pricing-layout${watch ? ' has-watch' : ''}"><section class="detail-section" aria-labelledby="price-history-title">
       <div class="section-title"><h2 id="price-history-title">Vývoj ceny</h2><button type="button" class="text-button" id="history-info">Jak číst historii</button></div>
       <div class="detail-history"><div class="chart-tabs" role="group" aria-label="Období cenové historie">${[[30,'Měsíc'],[90,'90 dní'],[180,'6 měsíců'],[365,'Rok'],[36500,'Vše']].map(([value,label])=>`<button type="button" data-range="${value}" aria-pressed="${range===value}">${label}</button>`).join('')}</div>
         ${renderPriceHistory(entry, now, range)}</div>
-    </section>
+    </section>${watch}</div>
     ${renderOffers(entry)}
     ${entry.note ? `<section class="detail-section"><div class="section-title"><h3>Tvoje poznámka</h3></div><p class="detail-note">${escape(entry.note)}</p></section>` : ''}
     <section class="detail-section"><dl class="detail-meta"><div><dt>Přidáno</dt><dd>${date(entry.createdAt)}</dd></div><div><dt>Poslední úspěšná kontrola</dt><dd>${date(entry.checkedAt)}</dd></div></dl></section>
@@ -1125,7 +1273,7 @@ async function loadLive() {
     entries = entries.map(entry => entry.id === detail.id ? {
       ...entry, historyLoaded:true,
       observations:detail.observations, priceHistories:detail.priceHistories, purchases:detail.purchases,
-      offers:detail.offers, lowestOfferId:detail.lowestOfferId,
+      offers:detail.offers, lowestOfferId:detail.lowestOfferId, priceWatchTarget:detail.priceWatchTarget,
     } : entry);
   }
   state = {version:1,entries};
@@ -1228,18 +1376,106 @@ async function pollRefresh(id, start = entryById(id)?.lastAttemptAt) {
     toast(message);
   }finally{refreshing.delete(id);if(selected===id)renderDetail();}
 }
+function renderInbox() {
+  const count = inbox?.unread ?? 0, badge = $('#unread-count');
+  badge.hidden = !count;
+  setText(badge, count > 99 ? '99+' : String(count));
+  $('#notifications-toggle').setAttribute('aria-label', count ? `Upozornění, nepřečtené: ${count}` : 'Upozornění');
+  if ($('#notifications-panel').hidden) return;
+  const empty = inbox ? 'Až cena klesne pod nastavený limit, upozornění najdeš tady.' : 'Načítám upozornění…';
+  const alerts = inbox?.alerts.length ? `<ul>${inbox.alerts.map(alert => `<li>
+    <a class="alert-row" href="${overviewPath}items/${escape(alert.entry_id)}" data-alert="${alert.id}" id="alert-${alert.id}">
+      <span class="alert-state" ${alert.read_at ? 'hidden' : ''}><span class="sr-only">Nepřečtené upozornění. </span></span>
+      <strong>${escape(alert.label)}</strong><time datetime="${escape(alert.observed_at)}">${date(alert.observed_at)}</time>
+      <span class="alert-meta">${money(alert.price_cents)} · ${escape(alert.shop.replace(/^www\./, ''))} · limit ${money(alert.target_cents)}</span>
+    </a></li>`).join('')}</ul>` : (inboxFailed ? '' : `<p class="inbox-message" role="status">${empty}</p>`);
+  renderMarkup($('#notifications-content'), alerts +
+    (inboxFailed ? '<p class="inbox-message" role="status">Upozornění se nepodařilo načíst.</p><button type="button" class="text-button inbox-more" id="inbox-retry">Zkusit znovu</button>' : '') +
+    (inbox?.next_before ? '<button type="button" class="text-button inbox-more" id="inbox-more">Starší upozornění</button>' : ''),
+    '#notifications-title');
+}
+
+async function loadInbox(before = null, interactive = false) {
+  const generation = ++inboxGeneration;
+  try {
+    const {data} = await api.command('notifications', before == null ? {} : {before});
+    if (generation !== inboxGeneration) return;
+    const previous = inbox?.alerts ?? [];
+    if (before != null) {
+      inbox = {...data, alerts:[...previous, ...data.alerts]};
+    } else {
+      const last = data.alerts.at(-1)?.id;
+      const older = last == null ? [] : previous.filter(alert => alert.id < last);
+      inbox = {...data, alerts:[...data.alerts, ...older],
+        next_before:older.length ? inbox.next_before : data.next_before};
+    }
+    inboxFailed = false;
+  } catch {
+    if (generation === inboxGeneration && (interactive || !inbox)) inboxFailed = true;
+  }
+  if (generation === inboxGeneration) renderInbox();
+}
+
+function showInbox(open, focus = true) {
+  $('#notifications-panel').hidden = !open;
+  $('#notifications-toggle').setAttribute('aria-expanded', String(open));
+  if (open) {
+    inboxFailed = false;
+    renderInbox();
+    $('#notifications-title').focus({preventScroll:true});
+    loadInbox(null, true);
+  } else if (focus) $('#notifications-toggle').focus({preventScroll:true});
+}
+
+function inboxClick(event) {
+  if (event.target.closest('#notifications-toggle')) {
+    showInbox($('#notifications-panel').hidden);
+  } else if (!$('#notifications-panel').hidden) {
+    if (event.target.closest('#notifications-close')) showInbox(false);
+    else if (event.target.closest('#inbox-more')) loadInbox(inbox.next_before, true);
+    else if (event.target.closest('#inbox-retry')) loadInbox(null, true);
+    else if (event.target.closest('[data-alert]')) {
+      if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      const alert = inbox.alerts.find(alert => alert.id === Number(event.target.closest('[data-alert]').dataset.alert));
+      showInbox(false, false);
+      if (selected === alert.entry_id) $('#detail-title').focus({preventScroll:true});
+      else openDetail(alert.entry_id);
+      if (!alert.read_at) api.command('read_notification', {id:alert.id}).then(() => loadInbox())
+        .catch(() => toast('Upozornění se nepodařilo označit jako přečtené.'));
+    } else if (!event.target.closest('#notifications')) showInbox(false, false);
+  }
+}
+
 window.history.scrollRestoration = 'manual';
 window.addEventListener('popstate', showRoute);
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && selected && !document.querySelector('dialog[open]')) closeDetail();
+  if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+  if (!$('#notifications-panel').hidden) showInbox(false);
+  else if (selected) closeDetail();
 });
 showRoute();
 if(live){
   $('.preview-note').hidden=true;
+  $('#notifications').hidden=false;
+  document.addEventListener('input', watchInput);
+  document.addEventListener('submit', event => {
+    if (event.target.id !== 'price-watch-form') return;
+    event.preventDefault();
+    savePriceWatch();
+  });
+  document.addEventListener('click', event => {
+    if (event.target.closest('#watch-stop')) savePriceWatch(true);
+    inboxClick(event);
+  });
+  loadInbox();
   if (!selected) loadLive().catch(showLoadError);
   setInterval(() => {
     if (document.hidden || document.querySelector('dialog[open]')) return;
-    if (selected) loadDetail(selected);
+    if ($('#notifications-panel').hidden) loadInbox();
+    if (selected) {
+      if (!watchBusy && !document.activeElement.closest('.price-watch')) loadDetail(selected);
+    }
     else if (!loading) loadLive().catch(showLoadError);
   }, 30000);
 }

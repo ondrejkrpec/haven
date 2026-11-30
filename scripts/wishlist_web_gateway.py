@@ -35,7 +35,8 @@ FONTS = {
 }
 OPERATIONS = {"web." + value for value in ("list", "get", "history", "purchases", "statistics", "add", "update", "purchase",
                                         "correct_purchase", "void_purchase", "remove", "restore", "unmute", "refresh",
-                                        "add_offer", "remove_offer")}
+                                        "add_offer", "remove_offer", "set_price_watch", "notifications",
+                                        "read_notification")}
 
 
 def load_config(path):
@@ -47,10 +48,7 @@ def load_config(path):
             or not re.fullmatch(r"[A-Za-z0-9@._+\-]{1,254}", config["owner_login"])
             or type(config["service_uid"]) is not int or not 1 <= config["service_uid"] < 2**31):
         raise ValueError("web_config")
-    origin = urlsplit(config["origin"])
-    if (origin.scheme != "https" or not origin.hostname or origin.username or origin.password
-            or origin.path or origin.query or origin.fragment or origin.port not in (None, 443)):
-        raise ValueError("web_origin")
+    validate_origin(config["origin"])
     socket_path(config["socket"])
     socket_path(config["http_socket"])
     if "preview" in config:
@@ -62,6 +60,14 @@ def load_config(path):
             raise ValueError("preview_config")
         socket_path(preview["socket"])
     return config
+
+
+def validate_origin(value):
+    origin = urlsplit(value)
+    if (origin.scheme != "https" or not origin.hostname or origin.username or origin.password
+            or origin.path or origin.query or origin.fragment or origin.port not in (None, 443)):
+        raise ValueError("web_origin")
+    return value
 
 
 def exchange(config, message, *, timeout=5, response_limit=MAX_FRAME):
