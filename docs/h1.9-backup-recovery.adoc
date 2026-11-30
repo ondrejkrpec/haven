@@ -28,6 +28,8 @@ Named caches, installed Python/uv directories and transient sockets/PIDs/locks/h
 
 The controller verifies the existing repository identity before pausing. It holds `/run/lock/haven-maintenance.lock`, fsyncs the resume intent, stops the coordinator and requires no main process and an empty service cgroup. The pinned gateway can report exit 1 during stop; a failed unit state alone is not evidence of a remaining writer. A live/deactivating/nonempty cgroup is refused.
 
+A backup waits up to 60 seconds to acquire the maintenance lock. If the lock stays busy, the invocation reports `maintenance_busy` and exits before capture or upload. Monitoring and administrative lock acquisition still return immediately when the lock is busy. Backup freshness continues to reflect the last verified capture.
+
 No-follow file descriptors anchor traversal and staging writes. The copy is checked against a second metadata pass. SQLite normalization operates only on the private copy, includes committed WAL state and verifies integrity. Cooperative capture limits are 256 MiB, 20,000 entries, depth 32 and 60 seconds; systemd separately bounds the whole job. The healthy coordinator resumes before network/archive work. A failed resume retains its durable intent and discards the copy.
 
 == Snapshot acceptance and interrupted runs
