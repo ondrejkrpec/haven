@@ -126,6 +126,16 @@ class GatewayTests(unittest.TestCase):
         for path in ("/demo.mjs", "/../config.json", "/.git/config", "/scripts/"):
             self.assertEqual(self.call(path)["status"], "404 Not Found")
 
+    def test_detail_link_serves_the_authenticated_shell_with_absolute_assets(self):
+        path = "/items/wi_" + "a" * 32
+        body = self.call(path)
+        self.assertEqual(body["status"], "200 OK")
+        self.assertIn(b'src="/wishlist/app.mjs"', body["body"])
+        self.assertIn(b'href="/wishlist/styles.css"', body["body"])
+        self.assertEqual(self.call(path + "/", method="HEAD")["body"], b"")
+        self.assertEqual(self.call(path + "/api/command")["status"], "404 Not Found")
+        self.assertEqual(self.call(path, headers={"HTTP_TAILSCALE_USER_LOGIN": ""})["status"], "403 Forbidden")
+
     def test_owner_supplied_fonts_are_optional_same_origin_assets(self):
         self.assertEqual(self.call("/general-sans.woff2")["status"], "404 Not Found")
         with tempfile.TemporaryDirectory() as directory:

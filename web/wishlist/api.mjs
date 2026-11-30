@@ -87,19 +87,28 @@ export async function statistics({period,date,filters}) {
   const response=await command('statistics',{period,date,filters:{...filters,category:filters.category?categoryCode(filters.category):''}});
   return {...response.data,categories:response.data.categories.map(group=>({...group,category:categoryNames[group.category]}))};
 }
+async function readPages(kind, args) {
+  let cursor;
+  const values = [];
+  do {
+    const page = await command(kind, {...args, ...(cursor ? {cursor} : {})});
+    values.push(...page.data[kind]);
+    cursor = page.data.cursor;
+    if (values.length > 128000) throw new Error('Historii této položky se kvůli rozsahu nepodařilo načíst.');
+  } while (cursor);
+  return values;
+}
 export async function detail(id) {
-  const response=await command('get',{entry_id:id}),entry=toUI(response.data.entry);
-  for(const kind of ['history','purchases']){
-    let cursor;
-    const values=[];
-    do{
-      const page=await command(kind,{entry_id:id,...(cursor?{cursor}:{})});
-      values.push(...page.data[kind]);cursor=page.data.cursor;
-      if(values.length>128000)throw new Error('Historie je příliš velká pro tento graf. Zobrazení nebylo zkráceno.');
-    }while(cursor);
-    entry[kind==='history'?'observations':'purchases']=kind==='purchases'
-      ? values.map(p=>({...p,category:categoryNames[p.category] || 'Nezařazeno'})) : values;
-  }
+  const args = {entry_id:id};
+  const response = await command('get', args), entry = toUI(response.data.entry);
+  const alternatives = entry.offers.filter(offer => !offer.primary);
+  const [purchases, observations, ...otherPrices] = await Promise.all([
+    readPages('purchases', args), readPages('history', args),
+    ...alternatives.map(offer => readPages('history', {...args, offer_id:offer.id})),
+  ]);
+  entry.purchases = purchases.map(p => ({...p, category:categoryNames[p.category] || 'Nezařazeno'}));
+  entry.observations = observations;
+  entry.priceHistories = [observations, ...otherPrices];
   entry.historyLoaded=true;
   return entry;
 }

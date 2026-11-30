@@ -296,8 +296,19 @@ class WebApplication:
         return payload + "." + hmac.new(self.domain.store.cursor_key, payload.encode(), hashlib.sha256).hexdigest()
 
     def page(self, db, kind, entry, args):
+        offer_id = args.get("offer_id")
+        source = entry
+        if offer_id is not None:
+            if not self.domain.store.multiple_offers or not isinstance(offer_id, str) or not OFFER.fullmatch(offer_id):
+                raise ValueError("offer")
+            source = db.execute("""SELECT offer_id, shop_host FROM offers
+                WHERE offer_id=? AND entry_id=? AND owner_id=? AND disabled_at IS NULL""",
+                                (offer_id, entry["entry_id"], self.domain.owner_id)).fetchone()
+            if source is None:
+                raise ValueError("offer")
+        target = offer_id if offer_id is not None else entry["entry_id"]
         table = "observations" if kind == "history" else "purchases"
-        field, value = ("offer_id", entry["offer_id"]) if kind == "history" else ("entry_id", entry["entry_id"])
+        field, value = ("offer_id", source["offer_id"]) if kind == "history" else ("entry_id", entry["entry_id"])
         after = 0
         ceiling = db.execute(f"SELECT coalesce(MAX(sequence),0) FROM {table} WHERE {field}=?", (value,)).fetchone()[0]
         if "cursor" in args:
@@ -305,13 +316,13 @@ class WebApplication:
             expected = hmac.new(self.domain.store.cursor_key, payload.encode(), hashlib.sha256).hexdigest()
             if not hmac.compare_digest(expected, signature):
                 raise ValueError("cursor")
-            binding, owner, target, after, ceiling = json.loads(base64.urlsafe_b64decode(payload))
-            if (binding, owner, target) != (kind, self.domain.owner_id, entry["entry_id"]) or any(type(v) is not int or v < 0 for v in (after, ceiling)):
+            binding, owner, cursor_target, after, ceiling = json.loads(base64.urlsafe_b64decode(payload))
+            if (binding, owner, cursor_target) != (kind, self.domain.owner_id, target) or any(type(v) is not int or v < 0 for v in (after, ceiling)):
                 raise ValueError("cursor")
         rows = db.execute(f"SELECT * FROM {table} WHERE {field}=? AND sequence>? AND sequence<=? ORDER BY sequence LIMIT 129",
                           (value, after, ceiling)).fetchall()
         data = ([{"at": row["observed_at"], "cents": cents(row["price"])}
-                 for row in imported_prices(self.domain, db, entry)] if kind == "history" and "cursor" not in args else [])
+                 for row in imported_prices(self.domain, db, source)] if kind == "history" and "cursor" not in args else [])
         for row in rows[:128]:
             if kind == "history":
                 data.append({"at": row["observed_at"], "cents": cents(row["price"])})
@@ -321,7 +332,7 @@ class WebApplication:
                              "reference": row["reference_price"], "category": row["category"],
                              "voidedAt": row["voided_at"], "correctedAt": row["corrected_at"],
                              "canVoid": row["previous_state"] is not None and row["lifecycle_revision"] == entry["lifecycle_revision"]})
-        cursor = self.cursor(kind, entry["entry_id"], rows[127]["sequence"], ceiling) if len(rows) > 128 else None
+        cursor = self.cursor(kind, target, rows[127]["sequence"], ceiling) if len(rows) > 128 else None
         return {kind: data, "cursor": cursor}
 
     def handle(self, request):
@@ -372,8 +383,11 @@ class WebApplication:
             if result["code"] == "ok":
                 result["data"]["entries"] = [self.project(db, entry) for entry in result["data"]["entries"]]
             return result
-        if set(args) - {"entry_id", "cursor"} or not ENTRY.fullmatch(args.get("entry_id", "")):
+        allowed = {"entry_id", "cursor", "offer_id"} if operation == "history" else {"entry_id", "cursor"}
+        if set(args) - allowed or not ENTRY.fullmatch(args.get("entry_id", "")):
             raise ValueError("entry")
+        if "offer_id" in args and args["offer_id"] is None:
+            raise ValueError("offer")
         if "cursor" in args and (operation in ("get", "photo") or not isinstance(args["cursor"], str) or len(args["cursor"]) > 512):
             raise ValueError("cursor")
         entry = self.domain._entry(db, args["entry_id"])

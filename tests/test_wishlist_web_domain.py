@@ -104,6 +104,8 @@ class WebDomainTests(unittest.TestCase):
         self.assertEqual(current["lowest_offer_id"], alternative)
         self.assertEqual([offer["current_price_cents"] for offer in current["offers"]], [100000, 90000])
         self.assertEqual(self.call("history", {"entry_id": entry["entry_id"]})["data"]["history"][0]["cents"], 100000)
+        alternative_history = {"entry_id": entry["entry_id"], "offer_id": alternative}
+        self.assertEqual(self.call("history", alternative_history)["data"]["history"][0]["cents"], 90000)
 
         self.now += timedelta(days=1)
         self.observe("1000.00")
@@ -114,6 +116,7 @@ class WebDomainTests(unittest.TestCase):
         self.assertIsNone(current["offers"][1]["current_price_cents"])
         self.assertEqual(self.change("remove_offer", current, offer_id=current["offers"][0]["id"])["code"], "not_found")
         self.assertTrue(self.change("remove_offer", current, offer_id=alternative)["committed"])
+        self.assertEqual(self.call("history", alternative_history)["code"], "invalid_request")
         current = self.get(entry)
         self.assertEqual(len(current["offers"]), 1)
 
@@ -127,6 +130,9 @@ class WebDomainTests(unittest.TestCase):
         current = self.get(entry)
         self.assertIsNone(current["offers"][1]["current_price_cents"])
         self.assertEqual(current["offers"][1]["last_price_cents"], 90000)
+        other = self.call("add", {"url": "https://www.momenti.cz/other-product/"})["data"]["entry"]
+        self.assertEqual(self.call("history", alternative_history | {"entry_id": other["entry_id"]})["code"],
+                         "invalid_request")
 
     def test_removing_alternative_discards_its_in_flight_collection(self):
         from tests.test_wishlist_collection import SUCCESS

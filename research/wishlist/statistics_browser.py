@@ -73,8 +73,8 @@ def fixture(path):
     now = domain.clock()
     check_at = now - timedelta(days=4)
     domain.clock = lambda: check_at
-    call("add", {"url": "https://www.momenti.cz/synthetic-fixture/", "details": {
-        "label": "Testovací konvice", "category": "home", "purchase_mode": "once"}})
+    kettle = call("add", {"url": "https://www.momenti.cz/synthetic-fixture/", "details": {
+        "label": "Testovací konvice", "category": "home", "purchase_mode": "once"}})["data"]["entry"]
     collection = Collection(domain)
 
     def observe(price, availability="in_stock", image_url=None):
@@ -93,6 +93,10 @@ def fixture(path):
     for price, availability in (("1000.00", "in_stock"), ("750.00", "in_stock"), (None, "out_of_stock"), ("750.00", "in_stock")):
         observe(price, availability)
         check_at += timedelta(days=1)
+    check_at -= timedelta(days=1)
+    call("add_offer", {"entry_id": kettle["entry_id"], "expected_version": kettle["version"],
+                       "url": "https://www.fabini.cz/products/synthetic-alternative", "same_variant": True})
+    observe("850.00")
     check_at = now - timedelta(hours=1)
     call("add", {"url": "https://www.fabini.cz/synthetic-fixture/", "details": {
         "label": "Testovací pánev", "category": "home", "purchase_mode": "once"}})
@@ -436,7 +440,8 @@ def main():
                         if width in (1440, 390):
                             audit(f"list-{width}")
                             page.screenshot(path=str(args.output / f"wishlist-{width}.png"), full_page=True)
-                    kettle = page.get_by_role("button", name="Testovací konvice", exact=True)
+                    kettle = page.get_by_role("link", name="Testovací konvice", exact=True)
+                    page.locator("#search").fill("Konvice")
                     kettle.focus()
                     with page.expect_response(lambda response: response.request.method == "POST"
                                               and response.request.post_data_json.get("operation") == "web.list"
@@ -445,28 +450,42 @@ def main():
                     expect(kettle).to_be_focused()
                     page.keyboard.press("Enter")
                     expect(page.locator("svg.chart")).to_be_visible()
-                    expect(page.locator("#detail-close")).to_be_focused()
+                    expect(page.locator("#detail-title")).to_be_focused()
+                    detail_url = page.url
+                    assert "/wishlist/items/wi_" in detail_url
+                    direct = context.new_page()
+                    direct.goto(detail_url)
+                    expect(direct.locator("#detail-title")).to_have_text("Testovací konvice")
+                    expect(direct.locator(".chart .price-series.average").first).to_be_visible()
+                    expect(direct.locator("#overview")).to_be_hidden()
+                    direct.close()
                     expect(page.locator("#open-shop")).to_have_class("button primary")
-                    expect(page.locator(".detail-history")).to_contain_text("Dní bez ceny")
+                    expect(page.locator(".detail-history")).to_contain_text("Dní s cenou")
                     page.get_by_role("button", name="Měsíc", exact=True).click()
                     expect(page.get_by_role("button", name="Měsíc", exact=True)).to_be_focused()
                     assert float(page.locator(".chart-axis span").first.evaluate("(el) => getComputedStyle(el).fontSize").removesuffix("px")) >= 12
                     page.locator("#daily-summary").click()
                     expect(page.locator(".daily-table")).to_be_visible()
+                    expect(page.locator(".daily-table tr").filter(has_text="800")).to_contain_text("2")
+                    for width, height in ((1440,1100), (390,844), (320,720)):
+                        page.set_viewport_size({"width": width, "height": height})
+                        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                        if width != 320:
+                            page.screenshot(path=str(args.output / f"wishlist-price-history-{width}.png"), full_page=True)
                     audit("detail-with-history")
                     page.locator("#history-info").click()
                     expect(page.locator("#info-dialog")).to_be_visible()
                     audit("history-help")
                     page.keyboard.press("Escape")
                     expect(page.locator("#history-info")).to_be_focused()
-                    page.keyboard.press("Escape")
+                    page.go_back()
                     expect(kettle).to_be_focused()
-                    page.get_by_role("button", name="Testovací pánev", exact=True).click()
-                    expect(page.locator(".chart-empty")).to_contain_text("První cena zaznamenána")
-                    expect(page.locator("svg.chart")).to_have_count(0)
-                    expect(page.locator(".detail-stat-grid")).to_have_count(0)
-                    expect(page.locator(".chart-tabs")).to_have_count(0)
-                    expect(page.locator(".detail-history")).to_contain_text("Rozsah")
+                    expect(page.locator("#search")).to_have_value("Konvice")
+                    page.locator("#search").clear()
+                    page.get_by_role("link", name="Testovací pánev", exact=True).click()
+                    expect(page.locator(".chart [data-chart-value]")).to_have_count(1)
+                    expect(page.locator(".history-stats")).to_contain_text("1 250")
+                    expect(page.locator(".detail-history")).to_contain_text("Dní s cenou: 1")
                     page.screenshot(path=str(args.output / "wishlist-detail-mobile.png"), animations="disabled")
                     page.get_by_role("button", name="Upravit", exact=True).click()
                     page.locator('#editor textarea[name="note"]').fill("Syntetická poznámka.")
@@ -474,7 +493,7 @@ def main():
                     page.locator("#editor-submit").click()
                     expect(page.locator("#editor")).not_to_be_visible()
                     expect(page.locator(".detail-note")).to_have_text("Syntetická poznámka.")
-                    expect(page.locator("#detail #toast")).to_be_visible()
+                    expect(page.locator("#toast")).to_be_visible()
                     remove = page.get_by_role("button", name="Odstranit položku", exact=True)
                     remove.focus()
                     assert remove.evaluate("""el => {
@@ -483,9 +502,9 @@ def main():
                     }""")
                     page.keyboard.press("Escape")
                     expect(page.locator("#detail")).not_to_be_visible()
-                    page.get_by_role("button", name="Testovací lampa", exact=True).click()
+                    page.get_by_role("link", name="Testovací lampa", exact=True).click()
                     expect(page.locator(".purchase-card")).to_have_count(4)
-                    page.get_by_role("button", name="Zavřít detail", exact=True).click()
+                    page.get_by_role("link", name="Zpět na wishlist", exact=True).click()
                     page.get_by_role("button", name="Zapsat nákup: Testovací konvice").click()
                     price = page.locator("#field-price")
                     expect(price).to_have_value("")
@@ -506,7 +525,7 @@ def main():
                     page.locator("#field-quantity").fill("1")
                     page.locator("#editor-submit").click()
                     expect(page.locator("#editor")).not_to_be_visible()
-                    page.get_by_role("button", name="Testovací lampa", exact=True).click()
+                    page.get_by_role("link", name="Testovací lampa", exact=True).click()
                     expect(page.locator(".purchase-card")).to_have_count(5)
                     last_purchase = page.locator(".purchase-card").first
                     last_purchase.get_by_role("button", name="Opravit", exact=True).click()
@@ -629,7 +648,7 @@ def main():
                     expect(page.locator("#detail")).to_be_visible()
                     expect(page.locator("#detail-content")).to_contain_text("Odkaz je uložený")
                     expect(page.locator("#detail-title")).to_have_text("Vlastní název položky")
-                    expect(page.locator("#detail .detail-top .context-label")).to_contain_text("Dárky")
+                    expect(page.locator("#detail .detail-product .context-label")).to_contain_text("Dárky")
                     page.keyboard.press("Escape")
                     expect(page.locator("#visible-count")).to_have_text("4")
                     page.locator("#add-button").click()
@@ -702,9 +721,10 @@ def main():
                     page.get_by_role("button", name="Zahodit", exact=True).click()
                     expect(page.locator("#editor")).not_to_be_visible()
                     kettle.click()
-                    page.get_by_role("button", name="Zkontrolovat cenu", exact=True).click()
+                    expect(page.locator("svg.chart")).to_be_visible()
+                    page.get_by_role("button", name="Zkontrolovat původní cenu", exact=True).click()
                     expect(page.get_by_text("Čeká na další ověření ceny a dostupnosti.")).to_be_visible()
-                    expect(page.get_by_text("Poslední známá cena", exact=True)).to_be_visible()
+                    expect(page.locator(".detail-price small")).to_have_text("Poslední známá cena")
                     expect(page.locator("svg.chart")).to_be_visible()
                     page.keyboard.press("Escape")
                     assert operations.count("web.add") == 2

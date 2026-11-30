@@ -21,6 +21,7 @@
     <span class="preview-badge"><span data-icon="lock"></span> Interaktivní návrh · ukázková data</span>
   </header>
   <main id="main" tabindex="-1">
+    <div id="overview">
     <div class="page-heading" data-startup-content>
       <h1>Wishlist<span>.</span></h1>
       <button type="button" class="button primary" id="add-button"><span data-icon="plus"></span> Přidat položku</button>
@@ -99,8 +100,12 @@
     </section>
     <div class="preview-note"><p>Ukázková data se ukládají jen do tohoto prohlížeče.</p><button type="button" class="text-button" id="reset-demo">Obnovit ukázku</button></div>
     <p class="storage-error" id="storage-error" role="alert" hidden></p>
+    </div>
+    <section id="detail" class="item-detail" aria-labelledby="detail-title" hidden>
+      <div id="detail-content"></div>
+      <p class="sr-only" id="detail-announcement" role="status"></p>
+    </section>
   </main>
-  <dialog id="detail" class="detail-dialog" aria-labelledby="detail-title"><div id="detail-content"></div><p class="sr-only" id="detail-announcement" role="status"></p></dialog>
   <dialog id="editor" class="form-dialog" aria-labelledby="editor-title">
     <form id="editor-form" novalidate>
       <div class="dialog-heading">
@@ -128,9 +133,9 @@
   </dialog>
   <dialog id="info-dialog" class="form-dialog" aria-labelledby="info-title">
     <div class="dialog-heading"><h2 id="info-title">Jak číst historii cen</h2><button type="button" class="icon-button" data-close="info-dialog" aria-label="Zavřít"><span data-icon="close"></span></button></div>
-    <p>Průměr počítáme z měřených dní za posledních 90 kalendářních dní. Více cen v jednom dni nejprve zprůměrujeme. Dny bez ceny vynecháváme.</p>
-    <p>Minimum je nejnižší naměřená cena ve stejném okně. Skutečné pokrytí a měřené dny najdeš přímo u historie.</p>
-    <p>Zlevnění nebo zdražení porovnává po sobě jdoucí ověřené ceny stejné položky. Srovnání nezahrnuje dopravu, kupony ani členské výhody.</p>
+    <p>Denní minimum je nejnižší ověřená cena stejné varianty ve sledovaných obchodech. Pro denní průměr nejdřív zprůměrujeme měření každého obchodu a pak dáme každému obchodu stejnou váhu.</p>
+    <p>Body označují začátek měření nebo změnu jedné z cen. Mezery označují dny bez měření. Průměr za období dává každému měřenému dni stejnou váhu.</p>
+    <p>Ceny jsou za samotný výrobek. Počet obchodů započtených v jednotlivých dnech najdeš v tabulce.</p>
   </dialog>
   <dialog id="confirm-dialog" class="form-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-description">
     <form method="dialog">
