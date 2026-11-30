@@ -368,6 +368,8 @@ summary:hover { color: var(--accent-hover); text-decoration: underline; text-und
   background: transparent;
   border: 0;
   padding: 0;
+  color: var(--ink);
+  text-decoration: none;
   text-align: start;
   font-size: 1.0625rem;
   font-weight: 670;
@@ -428,11 +430,9 @@ dialog {
 dialog::backdrop { background: rgb(27 39 29 / .38); }
 @media (prefers-reduced-motion: no-preference) {
   .form-dialog[open] { animation: show-form var(--reveal) both; }
-  .detail-dialog[open] #detail-content { animation: show-detail var(--reveal) both; }
   dialog[open]::backdrop { animation: show-backdrop var(--reveal) both; }
 }
 @keyframes show-form { from { transform: translateY(.5rem); } }
-@keyframes show-detail { from { transform: translateX(.75rem); } }
 @keyframes show-backdrop { from { opacity: 0; } }
 .form-dialog {
   width: min(33rem, calc(100% - 2rem));
@@ -444,7 +444,7 @@ dialog::backdrop { background: rgb(27 39 29 / .38); }
 }
 .dialog-heading, .detail-top { display: flex; align-items: center; justify-content: space-between; gap: .625rem; }
 .dialog-heading { margin-block-end: .9rem; }
-.dialog-heading h2, .detail-dialog h2 {
+.dialog-heading h2 {
   color: var(--ink);
   font-size: 1.5rem;
   font-weight: 660;
@@ -519,28 +519,19 @@ dialog::backdrop { background: rgb(27 39 29 / .38); }
 .purchase-reference, #info-dialog > p { font-size: var(--caption); color: var(--muted); }
 #info-dialog > p + p { margin-block-start: .65rem; }
 
-.detail-dialog {
-  width: min(35rem, 100%);
-  max-width: 100%;
-  height: 100dvh;
-  max-height: 100dvh;
-  padding: 0;
-  margin: 0 0 0 auto;
-  border-block: 0;
-  border-inline-end: 0;
-  scroll-padding-block: 4.5rem 5rem;
-}
-#detail-content {
-  padding: 0 max(1.65rem, env(safe-area-inset-right)) max(1.75rem, env(safe-area-inset-bottom)) max(1.65rem, env(safe-area-inset-left));
-}
-.detail-top { position: sticky; top: 0; z-index: 1; min-height: 3.75rem; background: var(--paper); border-block-end: 1px solid var(--line); }
-.detail-product { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 1rem; margin-block-start: 1rem; }
+.item-detail { max-width: 70rem; margin-inline: auto; }
+.detail-nav { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .25rem .75rem; }
+.detail-nav .text-button { display: inline-flex; align-items: center; gap: .35rem; min-height: 2.75rem; }
+.detail-back { display: inline-flex; align-items: center; gap: .35rem; min-height: 2.75rem; text-decoration: none; }
+.detail-product { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 1.25rem; margin-block-start: 1.25rem; }
 .thumbnail-large { width: 7rem; }
 .thumbnail-large .icon { width: 1.75rem; height: 1.75rem; }
-.detail-dialog h2 { margin-block-end: .25rem; }
+.item-detail h1 { font-size: 2.25rem; line-height: 1.12; margin-block-end: .35rem; overflow-wrap: anywhere; }
+#detail-title:focus { outline: none; }
 .detail-price { margin-block: .55rem .2rem; }
 .detail-price strong { font-size: 1.625rem; font-weight: 670; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .detail-price small { display: block; font-size: .8125rem; color: var(--muted); }
+.detail-reference { margin-block-start: .35rem; font-size: var(--caption); color: var(--muted); }
 .detail-actions { margin-block-start: 1rem; }
 .detail-status, .detail-quiet {
   margin-block-start: .65rem;
@@ -553,7 +544,8 @@ dialog::backdrop { background: rgb(27 39 29 / .38); }
 .detail-quiet .text-button { margin-inline-start: .3rem; }
 .detail-section { border-block-start: 1px solid var(--line); margin-block-start: 1.35rem; padding-block-start: .9rem; }
 .section-title { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .15rem .5rem; margin-block-end: .45rem; }
-.section-title h3 { font-size: 1.0625rem; font-weight: 660; }
+.section-title :is(h2,h3) { font-size: 1.0625rem; font-weight: 660; }
+#price-history-title { font-size: 1.375rem; }
 .section-title button { font-size: var(--caption); }
 .offer-list { list-style: none; padding: 0; margin: 0 0 .65rem; }
 .offer-row {
@@ -582,7 +574,22 @@ dialog::backdrop { background: rgb(27 39 29 / .38); }
   .offer-row { grid-template-columns: minmax(0, 1fr) auto; }
   .offer-row .text-button { grid-column: 1 / -1; justify-self: start; }
 }
-.detail-history { display: grid; gap: .5rem; }
+.detail-history { display: grid; gap: .9rem; }
+.price-history-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(11rem, 21%); gap: 1.5rem; }
+.history-plot { min-width: 0; }
+.history-stats {
+  margin: 0;
+  display: grid;
+  align-content: center;
+  gap: .8rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: .9rem 1rem;
+}
+.history-stats > div + div { border-block-start: 1px solid var(--line); padding-block-start: .65rem; }
+.history-stats dt, .history-stat-date { font-size: var(--caption); color: var(--muted); }
+.history-stats dd { margin: .2rem 0 0; font-variant-numeric: tabular-nums; }
+.history-stats dd:not(.history-stat-date) { font-weight: 670; }
 .chart-tabs { display: flex; flex-wrap: wrap; gap: .25rem; }
 .chart-tabs button {
   min-height: 40px;
@@ -599,26 +606,33 @@ dialog::backdrop { background: rgb(27 39 29 / .38); }
   grid-template-columns: auto minmax(0, 1fr);
   column-gap: .55rem;
   align-items: stretch;
-  padding-block-start: .5rem;
+  margin: 0;
+  padding-block-start: .3rem;
   color: var(--muted);
   font-size: .8125rem;
   font-variant-numeric: tabular-nums;
 }
-.chart-axis { display: flex; flex-direction: column; justify-content: space-between; text-align: end; }
-.chart { width: 100%; height: 8rem; display: block; overflow: visible; }
-.chart line { stroke: var(--control-line); stroke-opacity: .55; stroke-dasharray: 2 4; vector-effect: non-scaling-stroke; }
-.chart .chart-point { stroke: var(--accent); stroke-opacity: 1; stroke-dasharray: none; stroke-linecap: round; stroke-width: 5px; }
-.chart polyline { stroke: var(--accent); stroke-width: 2px; fill: none; stroke-linejoin: round; }
+.chart-axis { display: flex; flex-direction: column; justify-content: space-between; text-align: end; white-space: nowrap; }
+.chart { width: 100%; height: 15rem; display: block; overflow: visible; }
+.chart-gridline { stroke: var(--control-line); stroke-opacity: .48; vector-effect: non-scaling-stroke; }
+.price-series, .price-point { stroke: var(--accent); vector-effect: non-scaling-stroke; fill: none; }
+.price-series { stroke-width: 2px; stroke-linejoin: round; }
+.price-series.average { stroke: var(--warning); stroke-dasharray: 5 4; }
+.price-point { stroke-width: 7px; stroke-linecap: round; cursor: pointer; }
+.price-point.average { stroke: var(--warning); stroke-width: 5px; }
 .chart-dates { grid-column: 2; display: flex; flex-wrap: wrap; justify-content: space-between; gap: .2rem .5rem; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: .35rem 1.25rem; list-style: none; margin: .75rem 0 0; padding: 0; font-size: var(--caption); }
+.chart-legend li { display: flex; align-items: center; gap: .45rem; }
+.chart-legend span { width: 1.1rem; border-block-start: 2px solid var(--accent); }
+.chart-legend .average { border-block-start: 2px dashed var(--warning); }
+.chart-reading { margin-block-start: .45rem; padding: .35rem .55rem; background: var(--wash); font-size: var(--caption); }
 .chart-caption, .chart-empty { font-size: var(--caption); color: var(--muted); }
 .chart-empty { padding-block: .4rem; }
 .daily-table { width: 100%; border-collapse: collapse; font-size: var(--caption); font-variant-numeric: tabular-nums; }
 .daily-table :is(td, th) { padding: .3rem .35rem; border-block-end: 1px solid var(--line); text-align: start; }
-.daily-table :is(td, th):last-child { text-align: end; }
-.detail-stat-grid, .detail-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem .8rem; margin: 0; }
-.detail-stat { padding-block: .3rem; }
-.detail-stat small, .detail-meta dt { display: block; font-size: .8125rem; color: var(--muted); }
-.detail-stat strong { font-size: 1rem; font-variant-numeric: tabular-nums; }
+.daily-table :is(td, th):not(:first-child) { text-align: end; }
+.detail-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem .8rem; margin: 0; }
+.detail-meta dt { display: block; font-size: .8125rem; color: var(--muted); }
 .detail-meta dd { margin: .15rem 0 0; font-size: var(--caption); }
 .detail-note { white-space: pre-wrap; }
 .purchase-card { padding-block: .65rem; font-size: var(--caption); }
@@ -647,7 +661,6 @@ dialog::backdrop { background: rgb(27 39 29 / .38); }
 .toast :is(.text-button, .icon-button):hover { color: var(--ink); background: var(--accent-wash); }
 .toast :focus-visible { outline-color: var(--surface); }
 dialog:has(.toast:not([hidden])) { scroll-padding-block-end: 7rem; }
-.detail-dialog:has(.toast:not([hidden])) #detail-content { padding-block-end: 7rem; }
 :root:has(body > .toast:not([hidden])) { scroll-padding-block-end: 7rem; }
 body:has(> .toast:not([hidden])) main { padding-block-end: 7rem; }
 
@@ -677,8 +690,13 @@ body:has(> .toast:not([hidden])) main { padding-block-end: 7rem; }
   .list-heading { margin-block-start: .65rem; }
   .activity { margin-block-end: .5rem; }
   .product-group { margin-block-start: .75rem; }
-  .detail-dialog { border-inline-start: 0; }
-  #detail-content { padding-inline: max(1rem, env(safe-area-inset-left)) max(1rem, env(safe-area-inset-right)); }
+  .price-history-layout { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+  .history-stats { grid-row: 1; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; padding: .65rem; }
+  .history-stats > div + div { border-block-start: 0; padding-block-start: 0; }
+  .history-stats dt, .history-stat-date { font-size: .8125rem; }
+  .chart { height: 11rem; }
+  .chart-dates > :nth-child(2n):not(:last-child) { display: none; }
+  .item-detail h1 { font-size: 1.8rem; }
   .thumbnail-large { width: 5rem; }
   .form-dialog { padding: 1rem; }
 }
@@ -690,7 +708,7 @@ body:has(> .toast:not([hidden])) main { padding-block-end: 7rem; }
   .item-title { font-size: 1rem; }
   .price { font-size: 1rem; }
   .detail-product { gap: .65rem; }
-  .detail-dialog h2 { font-size: 1.25rem; }
+  .item-detail h1 { font-size: 1.5rem; }
 }
 /* Narrow content also occurs when the reader increases their text size. */
 @container wishlist (max-width: 17.5rem) {

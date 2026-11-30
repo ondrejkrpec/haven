@@ -16,9 +16,10 @@ export function money(value) {
     .formatToParts(cents < 0n && whole === 0n ? -0 : whole)
     .map(part => part.type === 'fraction' ? String(remainder).padStart(2,'0') : part.value).join('');
 }
-export const dayKey = value => new Intl.DateTimeFormat('en-CA', {
+const pragueDayFormat = new Intl.DateTimeFormat('en-CA', {
   timeZone: ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
-}).format(new Date(value));
+});
+export const dayKey = value => pragueDayFormat.format(new Date(value));
 export const dayShift = (key, days) => new Date(Date.parse(key + 'T12:00:00Z') + days * 86400000).toISOString().slice(0, 10);
 export function parseMoney(input) {
   const text = String(input).trim().replace(',', '.');
@@ -66,6 +67,49 @@ export function comparison(stats) {
   if (percent < 0.05) return 'Na průměru';
   const value = new Intl.NumberFormat('cs-CZ', {maximumFractionDigits: 1}).format(percent);
   return `O ${value} % ${stats.percentage > 0 ? 'levnější' : 'dražší'}`;
+}
+export function priceHistory(histories, at, days) {
+  const end = dayKey(at), start = dayShift(end, 1 - days);
+  const combined = new Map();
+  for (const history of histories) {
+    const shopDays = new Map();
+    for (const {at: measured, cents} of history) {
+      if (!Number.isSafeInteger(cents) || cents < 0 || !Number.isFinite(Date.parse(measured)) || measured > at) continue;
+      const date = dayKey(measured);
+      if (date < start || date > end) continue;
+      const shop = shopDays.get(date) || {minimum:cents, sum:0, count:0};
+      shop.minimum = Math.min(shop.minimum, cents);
+      shop.sum += cents;
+      shop.count++;
+      shopDays.set(date, shop);
+    }
+    for (const [date, shop] of shopDays) {
+      const day = combined.get(date) || {date, minimum:shop.minimum, sum:0, shops:0};
+      day.minimum = Math.min(day.minimum, shop.minimum);
+      day.sum += shop.sum / shop.count;
+      day.shops++;
+      combined.set(date, day);
+    }
+  }
+  const daily = [...combined.values()].sort((a, b) => a.date.localeCompare(b.date))
+    .map(({date, minimum, sum, shops}) => ({date, minimum, average:Math.round(sum / shops), shops}));
+  const segments = [];
+  let previous;
+  for (const day of daily) {
+    if (!previous || dayShift(previous.date, 1) !== day.date) {
+      segments.push({points:[day], end:day.date});
+    } else {
+      const segment = segments.at(-1);
+      if (day.minimum !== previous.minimum || day.average !== previous.average) segment.points.push(day);
+      segment.end = day.date;
+    }
+    previous = day;
+  }
+  return {
+    daily, segments,
+    minimum: daily.length ? daily.reduce((lowest, day) => Math.min(lowest, day.minimum), Infinity) : null,
+    average: daily.length ? Math.round([...combined.values()].reduce((sum, day) => sum + day.sum / day.shops, 0) / daily.length) : null,
+  };
 }
 export function remainingDays(entry, now = new Date()) {
   return entry.mutedUntil ? Math.max(0, Math.ceil((Date.parse(entry.mutedUntil) - now.getTime()) / 86400000)) : 0;

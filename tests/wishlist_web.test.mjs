@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createEntry, priceStats, comparison, parseMoney, endOfDay, recordPurchase,
+import {createEntry, priceStats, priceHistory, comparison, parseMoney, endOfDay, recordPurchase,
   correctPurchase, voidPurchase, removeEntry, restoreEntry, resumeNotifications,
   remainingDays, visibleEntries, updateEntry, purchaseStatistics, statisticsPeriod,
   shiftStatisticsDate, money} from '../web/wishlist/model.mjs';
@@ -27,6 +27,20 @@ test('calendar days have equal weight and missing dates add no invented price', 
   const stats=priceStats(e,now);
   assert.equal(stats.average,22500);assert.equal(stats.daily.length,2);assert.equal(stats.minimum,10000);
   assert.equal(stats.latest.cents,30000);assert.equal(comparison(stats),'O 33,3 % dražší');
+});
+test('price trend weights shops equally and marks changes across measured segments', () => {
+  const sample = (day, cents, hour = '08') => ({at:`2026-11-${day}T${hour}:00:00.000Z`, cents});
+  const result = priceHistory([
+    [sample(13,10000), sample(13,12000,'12'), sample(14,10000), sample(14,12000,'12'),
+      sample(15,10000), sample(18,9000), sample(18,200,'23')],
+    [sample(13,13000), sample(14,13000), sample(15,12000), sample(18,10000)],
+  ], now, 90);
+  assert.deepEqual(result.daily.map(day => [day.minimum, day.average, day.shops]),
+    [[10000,12000,2],[10000,12000,2],[10000,11000,2],[9000,9500,2]]);
+  assert.deepEqual(result.segments.map(segment => segment.points.map(day => day.date)),
+    [['2026-11-13','2026-11-15'],['2026-11-18']]);
+  assert.equal(result.average,11125);
+  assert.equal(result.minimum,9000);
 });
 test('Prague days end correctly in winter, summer and at clock changes', () => {
   assert.equal(endOfDay('2026-11-18'),'2026-11-18T22:59:59.999Z');

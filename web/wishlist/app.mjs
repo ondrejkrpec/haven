@@ -1,8 +1,10 @@
-import {CATEGORIES, money, dayKey, priceStats, comparison, remainingDays, visibleEntries,
-  historyCoverage, RECENT_DAYS, signals, validURL,
+import {CATEGORIES, money, dayKey, priceStats, priceHistory, comparison, remainingDays, visibleEntries,
+  RECENT_DAYS, signals, validURL,
   createEntry, updateEntry, recordPurchase, correctPurchase, voidPurchase,
   removeEntry, restoreEntry, resumeNotifications, inputMoney, parseMoney} from './model.mjs';
 const live = document.querySelector('meta[name="haven-mode"]')?.content === 'production';
+const overviewPath = live ? '/wishlist/' : '/';
+const detailPath = live ? /^\/wishlist\/items\/(wi_[a-f0-9]{32})\/?$/ : /^\/items\/([a-zA-Z0-9_-]{1,80})\/?$/;
 const fontsReady = prepareFonts();
 const api = live ? await import('./api.mjs') : null;
 const {demoState} = live ? {demoState: null} : await import('./demo.mjs');
@@ -28,6 +30,7 @@ async function prepareFonts() {
 const $ = selector => document.querySelector(selector);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths = {
+  back:'m10 6-6 6 6 6M4 12h16',
   plus:'M12 5v14M5 12h14', close:'m6 6 12 12M6 18 18 6', search:'M21 21l-4.4-4.4M19 10.5a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0Z',
   lock:'M6 10h12v11H6zM8 10V6a4 4 0 0 1 8 0v4',
   package:'m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 9v9m-8-13.5 8 4.5 8-4.5M8 5.25l8 4.5',
@@ -85,7 +88,7 @@ else try {
 }
 let selected = null, range = 90, formAction = null, formEntry = null, formPurchase = null, undoAction = null;
 let toastTimer, loading = live, loadError = null, detailGeneration = 0, formRequestId = null, formVersion = null;
-let eventFilter = '', detailError = null, detailReturn = null, editorReturn = null, formBusy = false, listGeneration = 0;
+let eventFilter = '', detailError = null, editorReturn = null, formBusy = false, listGeneration = 0;
 let listPhotoWait;
 let editorInitialValues;
 let previewTimer, previewRequest, suggestedName = '', suggestedCategory = '';
@@ -133,7 +136,7 @@ function dismissToast() {
   const hadFocus = toast.contains(document.activeElement);
   toast.hidden = true;
   undoAction = null;
-  if (hadFocus) restoreFocus(toastReturn, $('#detail').open ? '#detail-close' : '#list-title');
+  if (hadFocus) restoreFocus(toastReturn, selected ? '#detail-close' : '#list-title');
 }
 
 function toast(message, undo = null) {
@@ -168,7 +171,7 @@ function commit(change) {
     $('#storage-error').textContent = 'Prohlížeč nedovolil změnu uložit. V této kartě zůstává, po obnovení stránky se může ztratit.';
   }
   state = next; render();
-  if (selected && $('#detail').open) renderDetail();
+  if (selected) renderDetail();
 }
 const entryById = id => state.entries.find(entry => entry.id === id);
 function filters() {
@@ -284,7 +287,7 @@ function row(entry, measured) {
     entry.collection === 'unsupported' ? 'Obchod bez sledování' : price == null ? 'Cena není k dispozici' : '';
   return `<li class="product-row${entry.id === highlightedId ? ' is-new' : ''}">
     ${thumbnail(entry.image, {lazy:true})}
-    <button type="button" class="item-title" data-action="detail" data-id="${id}">${name}</button>
+    <a class="item-title" href="${overviewPath}items/${id}" data-action="detail" data-id="${id}">${name}</a>
     <div class="product-price">
       ${price == null ? '' : `<span class="price${knownOnly ? ' is-stale' : ''}">${money(price)}</span>`}
       ${status ? `<span class="subtext">${status}</span>` : ''}
@@ -298,14 +301,73 @@ function row(entry, measured) {
     ${type ? `<button type="button" class="row-action text-button" data-action="${type}" data-id="${id}" aria-label="${actionLabel}: ${name}">${icon(type === 'restore' ? 'restore' : 'bag')} ${actionLabel}</button>` : ''}</li>`;
 }
 
-async function openDetail(id) {
+function openDetail(id) {
   if (!entryById(id)) return;
+  window.history.replaceState({
+    scroll:window.scrollY,
+    filters:filters(),
+    expanded:$('#more-filters').open,
+    focus:focusSelector(document.activeElement),
+  }, '', location.href);
+  window.history.pushState({fromWishlist:true}, '', overviewPath + 'items/' + id);
+  showRoute();
+}
+
+function closeDetail() {
+  if (window.history.state?.fromWishlist) {
+    window.history.back();
+  } else {
+    window.history.replaceState(null, '', overviewPath);
+    showRoute();
+  }
+}
+
+function showRoute() {
+  const id = detailPath.exec(location.pathname)?.[1] ?? null;
+  $('#overview').hidden = id !== null;
+  $('#detail').hidden = id === null;
+  if (id === selected) return;
+  const previous = selected;
   if (!undoAction) dismissToast();
-  detailReturn = focusSelector(document.activeElement);
-  selected = id; range = 90; detailError = null; renderDetail();
+  selected = id;
+  detailGeneration++;
+  if (!id) {
+    document.title = 'Wishlist · Haven';
+    if (previous === highlightedId) highlightTimer = setTimeout(() => { highlightedId = null; render(); }, 5500);
+    if (live && loading) loadLive().then(restoreOverview).catch(showLoadError);
+    else restoreOverview();
+    return;
+  }
+  range = 90;
+  detailError = null;
+  $('#detail-content').replaceChildren();
   setText($('#detail-announcement'), '');
-  if (!$('#detail').open) $('#detail').showModal();
-  await loadDetail(id);
+  if (!live && !entryById(id)) detailError = 'Položka není v ukázce k dispozici.';
+  renderDetail();
+  window.scrollTo(0, 0);
+  $('#detail-title').focus({preventScroll:true});
+  if (live) loadDetail(id);
+}
+
+function restoreOverview() {
+  if (selected) return;
+  const view = window.history.state;
+  if (view?.filters) {
+    $('#search').value = view.filters.search;
+    $('#sort').value = view.filters.sort;
+    for (const filter of ['category', 'shop', 'stock', 'mode', 'state']) {
+      const select = $('#filter-' + filter);
+      if ([...select.options].some(option => option.value === view.filters[filter])) select.value = view.filters[filter];
+    }
+    $('#more-filters').open = view.expanded;
+    eventFilter = view.filters.event;
+    render();
+  }
+  requestAnimationFrame(() => {
+    if (selected) return;
+    window.scrollTo(0, view?.scroll ?? 0);
+    if (!$('#editor').open) restoreFocus(view?.focus, '#list-title');
+  });
 }
 
 async function loadDetail(id) {
@@ -316,13 +378,15 @@ async function loadDetail(id) {
     try {
       const entry = await api.detail(id);
       if (selected === id && generation === detailGeneration) {
-        state.entries = state.entries.map(e => e.id === id ? entry : e);
+        const index = state.entries.findIndex(e => e.id === id);
+        if (index < 0) state.entries.push(entry);
+        else state.entries[index] = entry;
         renderDetail();
         setText($('#detail-announcement'), 'Historie ceny je načtená.');
       }
     } catch(error) {
       if (selected === id && generation === detailGeneration) {
-        detailError = error.message;
+        detailError = error.code === 'not_found' ? 'Položka už není k dispozici.' : error.message;
         renderDetail();
         setText($('#detail-announcement'), 'Historii se nepodařilo načíst.');
       }
@@ -330,56 +394,68 @@ async function loadDetail(id) {
   }
 }
 
-function chart(entry, points) {
-  const width = 600, height = 140, inset = 5;
-  const low = Math.min(...points.map(p => p.cents)), high = Math.max(...points.map(p => p.cents));
-  const padding = Math.max((high - low) * .2, high * .06, 100);
-  const minimum = Math.max(0, low - padding), maximum = high + padding;
-  const first = Date.parse(points[0].date), last = Date.parse(points.at(-1).date);
-  const x = p => inset + (Date.parse(p.date) - first) / (last - first) * (width - 2 * inset);
-  const y = p => inset + (maximum - p.cents) / (maximum - minimum) * (height - 2 * inset);
-  const segments = [[]];
-  points.forEach((p,i) => {
-    if (i && Date.parse(p.date) - Date.parse(points[i-1].date) > 86400000) segments.push([]);
-    segments.at(-1).push(p);
-  });
-  return `<figure class="price-figure">
-    <figcaption id="chart-title" class="sr-only">Vývoj ceny: ${escape(entry.name)}</figcaption>
-    <p id="chart-desc" class="sr-only">${points.length} dní s cenou, od ${calendarDate(points[0].date)} do ${calendarDate(points.at(-1).date)}. Denní průměry v korunách, dny bez ceny vynecháváme.</p>
-    <div class="chart-axis" aria-hidden="true">${[maximum, (maximum+minimum)/2, minimum].map(value =>
-      `<span>${numberFormat.format(Math.round(value / 100))}</span>`).join('')}</div>
-    <svg class="chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-labelledby="chart-title" aria-describedby="chart-desc">
-      ${[inset,height/2,height-inset].map(yy => `<line x1="0" x2="${width}" y1="${yy}" y2="${yy}"/>`).join('')}
-      ${segments.map(segment => `<polyline points="${segment.map(p => `${x(p)},${y(p)}`).join(' ')}" vector-effect="non-scaling-stroke"/>`).join('')}
-      ${points.map(p => `<line class="chart-point" x1="${x(p)}" x2="${x(p)}" y1="${y(p)}" y2="${y(p)}"><title>${calendarDate(p.date)} · ${money(Math.round(p.cents))}</title></line>`).join('')}
-    </svg>
-    <div class="chart-dates" aria-hidden="true"><time datetime="${points[0].date}">${calendarDate(points[0].date)}</time><time datetime="${points.at(-1).date}">${calendarDate(points.at(-1).date)}</time></div>
-  </figure>`;
+const calendarDate = value => date(value + 'T12:00:00Z');
+const axisDate = new Intl.DateTimeFormat('cs-CZ', {timeZone:'UTC', day:'numeric', month:'numeric'});
+function chart(series) {
+  const width = 800, height = 240, inset = 6;
+  const first = Date.parse(series.daily[0].date), last = Date.parse(series.daily.at(-1).date);
+  const low = series.minimum;
+  const high = series.daily.reduce((highest, day) => Math.max(highest, day.average), low);
+  const padding = Math.max((high - low) * .12, high * .025, 100);
+  const bottom = Math.max(0, low - padding), top = high + padding;
+  const ticks = Array.from({length:5}, (_, index) => index / 4);
+  const x = day => last === first ? width / 2 : inset + (Date.parse(day) - first) / (last - first) * (width - 2 * inset);
+  const y = cents => inset + (top - cents) / (top - bottom) * (height - 2 * inset);
+  const drawSeries = key => series.segments.map(({points, end}) => {
+    const [start] = points;
+    let path = 'M' + x(start.date) + ',' + y(start[key]);
+    for (const point of points.slice(1)) path += 'H' + x(point.date) + 'V' + y(point[key]);
+    path += 'H' + x(end);
+    return '<path class="price-series ' + key + '" d="' + path + '"/>';
+  }).join('');
+  const marks = series.segments.flatMap(({points}) => points).map(day => {
+    const label = calendarDate(day.date) + ' · Minimum ' + money(day.minimum) + ' · Průměr ' + money(day.average);
+    const markers = ['minimum','average'].map(key => {
+      const cx = x(day.date), cy = y(day[key]);
+      return '<line class="price-point ' + key + '" x1="' + cx + '" x2="' + cx + '" y1="' + cy + '" y2="' + cy + '"/>';
+    }).join('');
+    return '<g data-chart-value="' + escape(label) + '"><title>' + escape(label) + '</title>' + markers + '</g>';
+  }).join('');
+  const dates = [...new Set(ticks.map(fraction =>
+    axisDate.format(new Date(Math.round((first + (last - first) * fraction) / 86400000) * 86400000))))];
+  return '<figure class="price-figure">' +
+    '<figcaption id="chart-title" class="sr-only">Vývoj denního minima a průměrné ceny</figcaption>' +
+    '<div class="chart-axis" aria-hidden="true">' +
+    ticks.map(tick => '<span>' + numberFormat.format(Math.round((top - tick * (top - bottom)) / 100)) + ' Kč</span>').join('') + '</div>' +
+    '<svg class="chart" viewBox="0 0 ' + width + ' ' + height + '" preserveAspectRatio="none" role="img" aria-labelledby="chart-title">' +
+    ticks.map(tick => '<line class="chart-gridline" x1="0" x2="' + width + '" y1="' + (inset + tick * (height - 2 * inset)) +
+      '" y2="' + (inset + tick * (height - 2 * inset)) + '"/>').join('') +
+    drawSeries('minimum') + drawSeries('average') + marks + '</svg>' +
+    '<div class="chart-dates" aria-hidden="true">' + dates.map(day => '<span>' + day + '</span>').join('') + '</div></figure>';
 }
 
-const calendarDate = value => date(value + 'T12:00:00Z');
-function history(entry, stats, now, period) {
-  if (detailError) return `<p class="detail-status warning">${escape(detailError)}</p>
-    <button type="button" class="button secondary" id="retry-history" data-action="retry-history" data-id="${escape(entry.id)}">Načíst znovu</button>`;
-  if (live && !entry.historyLoaded) return '<p class="chart-empty">Načítám cenovou historii…</p>';
-  const points = priceStats(entry, now, period).daily;
-  const {start, end, count, days, missing} = historyCoverage(entry, now, period);
-  const coverage = `<p class="chart-caption">Rozsah ${calendarDate(start)} – ${calendarDate(end)} · Měření ${count} · Dní s cenou ${days} · Dní bez ceny ${missing}</p>`;
-  if (!points.length) return '<p class="chart-empty">V tomto období nemáme ověřenou cenu.</p>' + coverage;
-  const variable = points.some(point => point.cents !== points[0].cents);
-  const summary = variable ? chart(entry, points) :
-    `<p class="chart-empty">${count === 1 ? 'První cena zaznamenána' : days === 1 ? 'Jeden měřený den' : 'Denní průměr beze změny'} ·
-      ${days === 1 ? calendarDate(points[0].date) : money(Math.round(points[0].cents))}</p>`;
-  const base = historyCoverage(entry, now, 90);
-  return `${summary}${coverage}
-    <details class="chart-caption" id="daily-disclosure"><summary id="daily-summary">Denní ceny v tabulce</summary>
-      <table class="daily-table"><caption class="sr-only">Denní průměry ceny</caption><thead><tr><th scope="col">Den</th><th scope="col">Cena</th></tr></thead>
-      <tbody>${points.map(p => `<tr><td>${calendarDate(p.date)}</td><td>${money(Math.round(p.cents))}</td></tr>`).join('')}</tbody></table>
-    </details>
-    ${stats.average == null || base.count < 2 || stats.average === stats.minimum ? '' : `<div class="detail-stat-grid">
-      <div class="detail-stat"><small>Průměr z měření</small><strong>${money(stats.average)}</strong></div>
-      <div class="detail-stat"><small>Naměřené minimum</small><strong>${money(stats.minimum)}</strong></div></div>
-      <p class="chart-caption">Srovnávací období ${calendarDate(base.start)} – ${calendarDate(base.end)} · Dní s cenou: ${base.days}</p>`}`;
+function renderPriceHistory(entry, now, period) {
+  if (detailError) return '<p class="detail-status warning">' + escape(detailError) + '</p>' +
+    '<button type="button" class="button secondary" id="retry-history" data-action="retry-history" data-id="' + escape(entry.id) +
+    '">Načíst znovu</button>';
+  if (live && !entry.historyLoaded) return '<p class="chart-empty" role="status">Načítám cenovou historii…</p>';
+  const series = priceHistory(entry.priceHistories || [entry.observations], now, period);
+  if (!series.daily.length) return '<p class="chart-empty">V tomto období zatím nemáme ověřenou cenu.</p>';
+  const last = series.daily.at(-1), first = series.daily[0];
+  return '<div class="price-history-layout"><div class="history-plot">' + chart(series) +
+    '<ul class="chart-legend"><li><span class="minimum"></span> Denní minimum</li>' +
+    '<li><span class="average"></span> Denní průměr</li></ul><p class="chart-reading" id="chart-reading" role="status" hidden></p></div>' +
+    '<dl class="history-stats">' +
+    '<div><dt>Poslední denní minimum</dt><dd>' + money(last.minimum) + '</dd><dd class="history-stat-date">' + calendarDate(last.date) + '</dd></div>' +
+    '<div><dt>Nejnižší cena za období</dt><dd>' + money(series.minimum) + '</dd></div>' +
+    '<div><dt>Průměrná cena za období</dt><dd>' + money(series.average) + '</dd></div></dl></div>' +
+    '<p class="chart-caption">Naměřeno od ' + calendarDate(first.date) + ' do ' + calendarDate(last.date) +
+    ' · Dní s cenou: ' + series.daily.length + '</p>' +
+    '<details id="daily-disclosure"><summary id="daily-summary">Denní ceny v tabulce</summary>' +
+    '<table class="daily-table"><caption class="sr-only">Denní minimum a průměr ceny v měřených obchodech</caption>' +
+    '<thead><tr><th scope="col">Den</th><th scope="col">Minimum</th><th scope="col">Průměr</th><th scope="col">Obchody</th></tr></thead><tbody>' +
+    series.daily.map(day => '<tr><th scope="row">' + calendarDate(day.date) + '</th><td>' + money(day.minimum) + '</td><td>' +
+      money(day.average) + '</td><td>' + day.shops + '</td></tr>').join('') + '</tbody></table></details>';
 }
 function renderOffers(entry) {
   if (!live || (entry.state !== 'active' && entry.offers.length < 2)) return '';
@@ -417,27 +493,33 @@ function renderOffers(entry) {
 
 function renderDetail() {
   const entry = entryById(selected);
-  if (!entry) {$('#detail').close();return;}
+  const back = `<a class="detail-back text-button" id="detail-close" data-action="back" href="${overviewPath}">${icon('back')} Zpět na wishlist</a>`;
+  if (!entry) {
+    renderMarkup($('#detail-content'), `${back}<h1 id="detail-title" tabindex="-1">${detailError ? 'Detail položky' : 'Načítám položku…'}</h1>
+      ${detailError ? `<p class="detail-status warning" role="alert">${escape(detailError)}</p>
+        ${live ? `<button type="button" class="button secondary" data-action="retry-history" data-id="${escape(selected)}">Načíst znovu</button>` : ''}` : ''}`,
+      '#detail-close');
+    return;
+  }
+  document.title = `${entry.name} · Wishlist · Haven`;
   const now = new Date().toISOString(), stats = priceStats(entry, now), days = remainingDays(entry);
   const {current, change, stockChange} = signals(entry, now);
   const pending = entry.collection === 'pending' || refreshing.has(entry.id);
   const knownOnly = current != null && (pending || failedCheck(entry));
-  const firstDay = entry.observations[0] && dayKey(entry.observations[0].at);
-  const latestDay = entry.observations.at(-1) && dayKey(entry.observations.at(-1).at);
-  const hasHistory = firstDay !== latestDay && (!live || entry.historyLoaded);
   const failed = failedCheck(entry), id = escape(entry.id);
-  const edit = `<button type="button" class="button secondary" data-action="edit" data-id="${id}">${icon('edit')} Upravit</button>`;
+  const edit = `<button type="button" class="text-button" data-action="edit" data-id="${id}">${icon('edit')} Upravit</button>`;
   const comparisonText = current != null && stats.percentage != null && Math.abs(stats.percentage) >= 0.05
-    ? `<p class="chart-caption">Proti průměru z měření · ${escape(comparison(stats))}</p>` : '';
-  renderMarkup($('#detail-content'), `<div class="detail-top"><span class="context-label">${escape(entry.category)} · ${entry.mode === 'recurring' ? 'Opakovaně' : 'Jednorázově'}</span><button type="button" class="icon-button" id="detail-close" data-close="detail" aria-label="Zavřít detail">${icon('close')}</button></div>
+    ? `<p class="detail-reference">${escape(comparison(stats))} vůči 90dennímu průměru obchodu</p>` : '';
+  renderMarkup($('#detail-content'), `<div class="detail-nav">${back}${entry.removedAt ? '' : edit}</div>
     <div class="detail-product">${thumbnail(entry.image, {large:true})}<div>
-      <h2 id="detail-title" tabindex="-1">${escape(entry.name)}</h2>
-      <p class="context-label">${escape(shopName(entry.url))}</p>
+      <h1 id="detail-title" tabindex="-1">${escape(entry.name)}</h1>
+      <p class="context-label">${escape(shopName(entry.url))} · ${escape(entry.category)} · ${entry.mode === 'recurring' ? 'Opakovaně' : 'Jednorázově'}</p>
       <div class="detail-price"><div><small>${knownOnly || current == null && stats.latest ? 'Poslední známá cena' :
         entry.offers?.length > 1 ? 'Cena v původním obchodě' : 'Aktuální cena'}</small>
         ${current != null || stats.latest ? `<strong>${money(current ?? stats.latest.cents)}</strong>` : '<span>Cena není k dispozici</span>'}</div>
       </div>
       <div class="product-signals">${change?.recent ? priceChange(change) : ''}${availability(entry, stockChange)}</div>
+      ${comparisonText}
     </div></div>
     ${failed ? '<p class="detail-status warning">Poslední kontrola se nepodařila. Zobrazený stav pochází z posledního úspěšného ověření.</p>' : ''}
     ${pending ? `<p class="detail-status">${live ? stats.latest || entry.checkedAt
@@ -449,15 +531,15 @@ function renderDetail() {
     <div class="detail-actions">
       <a class="button primary" id="open-shop" href="${escape(entry.url)}" target="_blank" rel="noopener noreferrer">Otevřít v obchodě ${icon('external')}</a>
       ${entry.removedAt ? `<button type="button" class="button secondary" data-action="restore" data-id="${id}">${icon('restore')} Obnovit položku</button>` :
-        `${entry.state === 'active' ? `<button type="button" class="button secondary" data-action="purchase" data-id="${id}">${icon('bag')} Zapsat nákup</button>` : ''}${edit}`}
+        (entry.state === 'active' ? `<button type="button" class="button secondary" data-action="purchase" data-id="${id}">${icon('bag')} Zapsat nákup</button>` : '')}
     </div>
     ${days ? `<div class="detail-quiet">Upozornění pozastavena ještě ${days} dní.<button type="button" class="text-button" data-action="unmute" data-id="${id}">Obnovit</button></div>` : ''}
-    ${renderOffers(entry)}
-    <section class="detail-section">
-      <div class="section-title"><h3>${entry.offers?.length > 1 ? 'Vývoj ceny v původním obchodě' : 'Vývoj ceny'}</h3><button type="button" class="text-button" id="history-info">Jak číst historii</button></div>
-      <div class="detail-history">${hasHistory ? `<div class="chart-tabs" role="group" aria-label="Období cenové historie">${[[30,'Měsíc'],[90,'90 dní'],[365,'Rok'],[36500,'Vše']].map(([value,label])=>`<button type="button" data-range="${value}" aria-pressed="${range===value}">${label}</button>`).join('')}</div>` : ''}
-      ${history(entry, stats, now, hasHistory ? range : 36500)}${comparisonText}</div>
+    <section class="detail-section" aria-labelledby="price-history-title">
+      <div class="section-title"><h2 id="price-history-title">Vývoj ceny</h2><button type="button" class="text-button" id="history-info">Jak číst historii</button></div>
+      <div class="detail-history"><div class="chart-tabs" role="group" aria-label="Období cenové historie">${[[30,'Měsíc'],[90,'90 dní'],[180,'6 měsíců'],[365,'Rok'],[36500,'Vše']].map(([value,label])=>`<button type="button" data-range="${value}" aria-pressed="${range===value}">${label}</button>`).join('')}</div>
+        ${renderPriceHistory(entry, now, range)}</div>
     </section>
+    ${renderOffers(entry)}
     ${entry.note ? `<section class="detail-section"><div class="section-title"><h3>Tvoje poznámka</h3></div><p class="detail-note">${escape(entry.note)}</p></section>` : ''}
     <section class="detail-section"><dl class="detail-meta"><div><dt>Přidáno</dt><dd>${date(entry.createdAt)}</dd></div><div><dt>Poslední úspěšná kontrola</dt><dd>${date(entry.checkedAt)}</dd></div></dl></section>
     ${entry.purchases.length ? `<section class="detail-section"><div class="section-title"><h3>Nákupy této položky</h3></div>${[...entry.purchases].reverse().map(p => `<div class="purchase-card ${p.voidedAt ? 'voided' : ''}"><div><strong>${date(p.date+'T12:00:00Z')}</strong><span>${p.unitCents==null?'Cena nezadaná':money(p.unitCents*p.quantity)}</span></div><p>${p.quantity} × ${money(p.unitCents)} za kus${p.voidedAt ? ' · Stornováno' : ''}<br>${p.reference == null || p.unitCents == null ? 'Srovnání zatím není známé.' : `Průměr při nákupu ${money(p.reference)} · ${p.reference >= p.unitCents ? 'Úspora' : 'Nad průměrem'} ${money(Math.abs(p.reference-p.unitCents)*p.quantity)}`}</p>${!p.voidedAt ? `<div class="purchase-edit-actions"><button class="text-button" data-action="correct" data-id="${escape(entry.id)}" data-purchase="${escape(p.id)}">Opravit</button><button class="text-button" ${p.canVoid===false?'disabled title="Předchozí stav nelze bezpečně obnovit po novější změně nebo u historického nákupu."':''} data-action="void" data-id="${escape(entry.id)}" data-purchase="${escape(p.id)}">Stornovat nákup</button></div>` : ''}</div>`).join('')}</section>` : ''}
@@ -856,6 +938,7 @@ $('#editor-form').addEventListener('submit',async event=>{
 function action(button){
   const id=button.dataset.id,kind=button.dataset.action;
   if(button.getAttribute('aria-disabled') === 'true')return;
+  if(kind==='back'){closeDetail();return;}
   if(kind==='detail'){openDetail(id);return;}
   if(kind==='retry-history'){loadDetail(id);return;}
   if(live && kind==='add-offer'){openEditor(kind,id);return;}
@@ -864,7 +947,7 @@ function action(button){
   try{
     if(kind==='remove'){
       commit(next=>removeEntry(next.entries.find(e=>e.id===id)));
-      $('#detail').close();toast('Položka je odstraněná. Historie zůstává.',()=>{commit(next=>restoreEntry(next.entries.find(e=>e.id===id)));toast('Položka je zpět.');});
+      closeDetail();toast('Položka je odstraněná. Historie zůstává.',()=>{commit(next=>restoreEntry(next.entries.find(e=>e.id===id)));toast('Položka je zpět.');});
     }else if(kind==='restore'){commit(next=>restoreEntry(next.entries.find(e=>e.id===id)));toast('Položka je obnovená.');}
     else if(kind==='unmute'){commit(next=>resumeNotifications(next.entries.find(e=>e.id===id)));toast('Upozornění jsou znovu zapnutá.');}
     else if(kind==='void'){commit(next=>voidPurchase(next.entries.find(e=>e.id===id),button.dataset.purchase));toast('Nákup je stornovaný a předchozí stav obnovený.');}
@@ -911,7 +994,22 @@ document.addEventListener('click',event=>{
     render();
     return;
   }
-  const button=event.target.closest('[data-action]');if(button){action(button);return;}
+  const button=event.target.closest('[data-action]');
+  if (button) {
+    if (button instanceof HTMLAnchorElement) {
+      if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+    }
+    action(button);
+    return;
+  }
+  const point = event.target.closest('[data-chart-value]');
+  if (point) {
+    const reading = $('#chart-reading');
+    reading.hidden = false;
+    setText(reading, point.dataset.chartValue);
+    return;
+  }
   const tab=event.target.closest('[data-range]');if(tab){range=Number(tab.dataset.range);renderDetail();}
 });
 for(const dialog of document.querySelectorAll('dialog')){
@@ -936,18 +1034,9 @@ $('#editor').addEventListener('close', () => {
   if ($('#editor').open) return;
   stopPreview();
   setText($('#editor-status'), '');
-  if ($('#detail').open) {
+  if (selected) {
     if (!$('#detail').contains(document.activeElement)) restoreFocus(editorReturn, '#detail-close', $('#detail'));
   } else restoreFocus(editorReturn, '#list-title');
-});
-$('#detail').addEventListener('close', () => {
-  if ($('#detail').open) return;
-  if (selected === highlightedId) {
-    highlightTimer = setTimeout(() => { highlightedId = null; render(); }, 5500);
-  }
-  selected = null;
-  detailGeneration++;
-  if (!$('#editor').open) restoreFocus(detailReturn, '#list-title');
 });
 $('#add-button').onclick=()=>openEditor('add');
 $('#reset-filters').onclick=resetFilters;
@@ -1031,11 +1120,12 @@ async function loadLive() {
     return;
   }
   if (generation !== listGeneration) return;
-  const detail = selected && $('#detail').open ? entryById(selected) : null;
+  const detail = selected ? entryById(selected) : null;
   if (detail?.historyLoaded) {
     entries = entries.map(entry => entry.id === detail.id ? {
       ...entry, historyLoaded:true,
-      observations:detail.observations, purchases:detail.purchases, offers:detail.offers, lowestOfferId:detail.lowestOfferId,
+      observations:detail.observations, priceHistories:detail.priceHistories, purchases:detail.purchases,
+      offers:detail.offers, lowestOfferId:detail.lowestOfferId,
     } : entry);
   }
   state = {version:1,entries};
@@ -1049,9 +1139,9 @@ async function loadLive() {
   }
   loading = false;
   render();
-  if(selected && $('#detail').open) {
+  if(selected) {
     if (entryById(selected)) await loadDetail(selected);
-    else $('#detail').close();
+    else closeDetail();
   }
 }
 async function submitLiveForm(data) {
@@ -1094,7 +1184,7 @@ async function liveAction(button) {
     const result=await api.command(operation,args,pending.id);
     pendingActions.delete(binding);await loadLive();
     if(kind==='remove'){
-      $('#detail').close();toast('Položka je odstraněná. Historie zůstává.',async()=>{
+      closeDetail();toast('Položka je odstraněná. Historie zůstává.',async()=>{
         const current=entryById(id);await api.command('restore',{entry_id:id,expected_version:current.version});await loadLive();toast('Položka je zpět.');
       });
     }else if(kind==='refresh'){
@@ -1108,17 +1198,17 @@ async function liveAction(button) {
 async function pollOffer(entryId, offerId) {
   for (let attempt = 0; attempt < 20; attempt++) {
     await new Promise(resolve => setTimeout(resolve, 3000));
-    if (selected !== entryId || !$('#detail').open) return;
+    if (selected !== entryId) return;
     const response = await api.command('get', {entry_id:entryId});
     const offer = response.data.entry.offers?.find(value => value.id === offerId);
     if (offer?.status === 'pending') continue;
-    if (selected === entryId && $('#detail').open) await loadDetail(entryId);
+    if (selected === entryId) await loadDetail(entryId);
     return;
   }
 }
 async function pollRefresh(id, start = entryById(id)?.lastAttemptAt) {
   if(refreshing.has(id))return;
-  refreshing.add(id);if(selected===id && $('#detail').open)renderDetail();
+  refreshing.add(id);if(selected===id)renderDetail();
   try{
     for(let attempt=0;attempt<35;attempt++){
       await new Promise(resolve=>setTimeout(resolve,2000));
@@ -1128,18 +1218,28 @@ async function pollRefresh(id, start = entryById(id)?.lastAttemptAt) {
         const message = entry.collection==='ok' ? 'Kontrola ceny a dostupnosti je dokončená.' :
           entry.collection==='unsupported' ? 'Odkaz je uložený. Tento obchod Haven zatím neumí sledovat.' :
           'Kontrola skončila bez ověřené ceny. Podrobnosti najdeš v detailu.';
-        if (selected === id && $('#detail').open) setText($('#detail-announcement'), message);
+        if (selected === id) setText($('#detail-announcement'), message);
         toast(message);
         return;
       }
     }
     const message = 'Kontrola zatím čeká na dokončení. Výsledek se objeví v přehledu.';
-    if (selected === id && $('#detail').open) setText($('#detail-announcement'), message);
+    if (selected === id) setText($('#detail-announcement'), message);
     toast(message);
-  }finally{refreshing.delete(id);if(selected===id && $('#detail').open)renderDetail();}
+  }finally{refreshing.delete(id);if(selected===id)renderDetail();}
 }
+window.history.scrollRestoration = 'manual';
+window.addEventListener('popstate', showRoute);
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && selected && !document.querySelector('dialog[open]')) closeDetail();
+});
+showRoute();
 if(live){
   $('.preview-note').hidden=true;
-  loadLive().catch(showLoadError);
-  setInterval(()=>{if(!document.hidden&&!document.querySelector('dialog[open]')&&!loading)loadLive().catch(showLoadError);},30000);
+  if (!selected) loadLive().catch(showLoadError);
+  setInterval(() => {
+    if (document.hidden || document.querySelector('dialog[open]')) return;
+    if (selected) loadDetail(selected);
+    else if (!loading) loadLive().catch(showLoadError);
+  }, 30000);
 }

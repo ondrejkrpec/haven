@@ -3,6 +3,7 @@
 import argparse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+import re
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1] / "web" / "wishlist"
@@ -26,7 +27,8 @@ class PreviewHandler(BaseHTTPRequestHandler):
         if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             self.send_error(403)
             return
-        asset = ASSETS.get(urlsplit(self.path).path)
+        route = urlsplit(self.path).path
+        asset = ASSETS["/"] if re.fullmatch(r"/items/[a-zA-Z0-9_-]{1,80}/?", route) else ASSETS.get(route)
         if asset is None:
             self.send_error(404)
             return
@@ -35,6 +37,8 @@ class PreviewHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         data = path.read_bytes()
+        if asset[0] == "index.html":
+            data = data.replace(b'href="./', b'href="/').replace(b'src="./', b'src="/')
         self.send_response(200)
         self.send_header("Content-Type", asset[1])
         self.send_header("Content-Length", str(len(data)))

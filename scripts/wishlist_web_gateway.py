@@ -215,8 +215,11 @@ class Application:
         if path == "":
             extra.append(("Location", PREFIX))
             return respond("308 Permanent Redirect", b"")
-        if method in ("GET", "HEAD") and path in self.assets:
-            body, mime = self.assets[path]
+        asset = self.assets.get(path)
+        if re.fullmatch(r"/items/wi_[a-f0-9]{32}/?", path):
+            asset = self.assets["/"]
+        if method in ("GET", "HEAD") and asset is not None:
+            body, mime = asset
             return respond("200 OK", body, mime)
         if method in ("GET", "HEAD") and (match := re.fullmatch(r"/api/image/([ip])/([a-f0-9]{32})", path)):
             if self.session(environ) is None:
