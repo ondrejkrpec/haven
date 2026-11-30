@@ -32,6 +32,7 @@ LOCK = Path("/run/lock/haven-maintenance.lock")
 TOOLS = Path("/usr/local/lib/haven-backup")
 DASHBOARD_WEB = Path("/var/lib/haven-web")
 LEGACY_DASHBOARD_SNAPSHOT = Path("/var/lib/haven/web/dashboard/snapshot.json")
+BACKUP_LOCK_WAIT_SECONDS = 60
 INTERRUPT_GRACE_SECONDS = 20
 RESTIC_COMMAND_TIMEOUT = 5 * 60
 RESTIC_FULL_CHECK_TIMEOUT = 15 * 60
@@ -104,7 +105,7 @@ def load(path):
 
 
 @contextmanager
-def maintenance_lock(path=LOCK):
+def maintenance_lock(path=LOCK, *, wait_seconds=0):
     parent = open_root(path.parent)
     try:
         fd = os.open(path.name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=parent)
@@ -114,10 +115,16 @@ def maintenance_lock(path=LOCK):
         info = os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
                 and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1, "invalid_maintenance_lock")
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise CaptureError("maintenance_busy") from None
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise CaptureError("maintenance_busy") from None
+                time.sleep(min(1, remaining))
         yield
     finally:
         os.close(fd)
@@ -571,7 +578,7 @@ def main(argv=None):
             else:
                 protected_directory(CONFIG)
                 settings = settings_from(CONFIG)
-                with maintenance_lock():
+                with maintenance_lock(wait_seconds=BACKUP_LOCK_WAIT_SECONDS if args.mode == "backup" else 0):
                     if args.mode == "backup":
                         backup(settings, STATE, CONFIG, load(CONFIG / "capture.json"))
                     elif args.mode == "reconcile":

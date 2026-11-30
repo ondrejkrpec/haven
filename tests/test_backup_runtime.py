@@ -1,4 +1,5 @@
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
+from functools import partial
 import hashlib
 import os
 from pathlib import Path
@@ -121,6 +122,41 @@ class BackupRuntimeTests(unittest.TestCase):
                 process.kill()
                 process.wait()
                 process.stdout.close()
+            with runtime.maintenance_lock(lock):
+                pass
+
+    def test_backup_waits_for_the_lock_before_starting(self):
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as holder:
+            lock = Path(temporary) / "maintenance.lock"
+            holder.enter_context(runtime.maintenance_lock(lock))
+            acquire_test_lock = partial(runtime.maintenance_lock, lock)
+            caller_uid = os.geteuid()
+
+            def release_lock(_seconds):
+                backup.assert_not_called()
+                holder.close()
+
+            with patch.object(runtime, "maintenance_lock", side_effect=acquire_test_lock) as acquire, \
+                    patch.object(runtime, "protected_directory"), patch.object(runtime, "settings_from"), \
+                    patch.object(runtime, "load"), patch.object(runtime, "backup") as backup, \
+                    patch.object(runtime.os, "geteuid", side_effect=[0, caller_uid]), \
+                    patch("builtins.print"), \
+                    patch.object(runtime.time, "sleep", side_effect=release_lock) as sleep:
+                self.assertEqual(runtime.main(["backup"]), 0)
+            acquire.assert_called_once_with(wait_seconds=runtime.BACKUP_LOCK_WAIT_SECONDS)
+            sleep.assert_called_once_with(1)
+            backup.assert_called_once()
+
+    def test_lock_wait_expires_while_another_holder_remains(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            lock = Path(temporary) / "maintenance.lock"
+            with runtime.maintenance_lock(lock):
+                with patch.object(runtime.time, "monotonic", side_effect=[0, 0, 1, 1.5]), \
+                        patch.object(runtime.time, "sleep") as sleep:
+                    with self.assertRaisesRegex(capture.CaptureError, "maintenance_busy"):
+                        with runtime.maintenance_lock(lock, wait_seconds=1.5):
+                            self.fail("backup started while maintenance held the lock")
+                    self.assertEqual(sleep.call_args_list, [call(1), call(0.5)])
             with runtime.maintenance_lock(lock):
                 pass
 
