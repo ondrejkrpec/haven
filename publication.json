@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "source_revision": "c8fc761c6eef6260eb8d350850731215e2d27a38",
-  "checked_at_utc": "2026-11-30T10:48:08.480280+00:00",
+  "source_revision": "071423bbb29ddc0d4cc39a1c53c9902f4a8e1cad",
+  "checked_at_utc": "2026-11-30T14:29:19.987929+00:00",
   "files": [
     {
       "path": "_/css/site.css",
@@ -228,6 +228,10 @@
       "sha256": "c8127625d72d869ff76e6ac94cdf49d058d93c0d4243d911d1e64791365ae81b"
     },
     {
+      "path": "haven/adr/0020-wishlist-price-watch.html",
+      "sha256": "2045bf12ba56a495e8c321f9737e3ca9ef102da6f26adfb4bfb349d39fc91122"
+    },
+    {
       "path": "haven/architecture.html",
       "sha256": "e9d92748d7a9487b449a7eabec901422646936c25d1f5b5776c1aceb6db87b46"
     },
@@ -381,7 +385,7 @@
     },
     {
       "path": "haven/wishlist-web.html",
-      "sha256": "cdae7d81aea816f7a36ce133810fbb221066664b7cf69685febdb64146c8fd70"
+      "sha256": "07cd840107b9027180afd8f2498923a577e85bd046a539226523c474ee0a9066"
     },
     {
       "path": "index.html",

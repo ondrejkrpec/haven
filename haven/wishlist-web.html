@@ -375,7 +375,19 @@
 <p>The production page uses same-origin requests at <code>/wishlist/api/command</code>; it never reads demonstration local storage, falls back to sample products, or writes a second database. Reads are bounded and paginated. Mutation request IDs survive uncertain responses and re-bootstrap; the domain commits changes, events and receipts atomically, with version conflicts and signed owner-bound cursors. Tests include discarding the HTTP response after a committed recurring purchase, then retrying the same request ID without creating a second purchase.</p>
 </div>
 <div class="paragraph">
-<p>Price means use equally weighted Prague calendar days, including the first observation. Persisted purchase references remain fixed when later prices arrive. Original purchase rows without a paid amount stay unknown; cancellation cannot guess an undocumented prior lifecycle. Legacy purpose/recipient fields remain as history but no longer block new intake. Recurring purchases mute notifications for approximately 30 days while daily collection continues. A manual refresh respects host backoff and a ten-minute per-offer minimum; the dedicated path unit wakes the existing bounded collector, with the timer as fallback. No offer notifications or cross-shop recommendations are added by this integration.</p>
+<p>Price means use equally weighted Prague calendar days, including the first observation. Persisted purchase references remain fixed when later prices arrive. Original purchase rows without a paid amount stay unknown; cancellation cannot guess an undocumented prior lifecycle. Legacy purpose/recipient fields remain as history but no longer block new intake. Recurring purchases mute notifications for approximately 30 days while daily collection continues. A manual refresh respects host backoff and a ten-minute per-offer minimum; the dedicated path unit wakes the existing bounded collector, with the timer as fallback.</p>
+</div>
+<div class="sect2">
+<h3 id="_watch_a_price"><a class="anchor" href="#_watch_a_price"></a>Watch a price</h3>
+<div class="paragraph">
+<p>On an active item&#8217;s detail page under <code>/wishlist/items/</code>, set a price limit by typing a CZK amount or moving the slider. The form compares the limit with the lowest currently verified price across active offers and explains where it falls relative to the last 90 Prague calendar days of measured prices. Missing or sparse data limits the explanation. Edit or disable the watch in the same form.</p>
+</div>
+<div class="paragraph">
+<p>The first verified price strictly below the limit creates a durable alert. Open the bell in the web header to see alerts and unread counts. Selecting an alert opens the item and marks the alert as read. Nora sends the item, price, shop, limit and direct link to the owner&#8217;s Telegram chat. More low checks produce no additional alert until the lowest price has been verified at or above the limit. A failed or unresolved offer check cannot establish that rebound. A recurring purchase&#8217;s mute window suppresses new alerts while collection continues.</p>
+</div>
+<div class="paragraph">
+<p>The delivery and retry rules are in <a href="adr/0020-wishlist-price-watch.html" class="xref page">ADR 0020</a>. If Telegram cannot confirm delivery, the in-app alert remains available. The production adapter and local tests use the same database contract; the standalone demo does not create alerts.</p>
+</div>
 </div>
 <div class="sect2">
 <h3 id="_prepare_and_install"><a class="anchor" href="#_prepare_and_install"></a>Prepare and install</h3>
@@ -403,7 +415,7 @@
 </div>
 </div>
 <div class="paragraph">
-<p>The private variables name <code>haven_wishlist_web_origin</code> (the existing HTTPS origin) and <code>haven_wishlist_web_owner_login</code> (the exact owner Tailscale login). The playbook installs and resumes services under shared maintenance exclusion, checks that the last backup is accepted and under two hours old, snapshots only declared code/configuration files, installs compatible backup helpers first and arms durable resume journal version 3 for the collector timer and three existing writers. Recovery runs while the same lease is held, then releases the lease even on failure. Failed resume intent remains durable; do not continue activation after a recovery error. The HTTP socket is root-owned 0600; the gateway runs as <code>haven-wishlist-web</code> with AF_UNIX only and no private database or model/Telegram credentials.</p>
+<p>The private variables name <code>haven_wishlist_web_origin</code> (the existing HTTPS origin with a DNS hostname) and <code>haven_wishlist_web_owner_login</code> (the exact owner Tailscale login). The playbook installs and resumes services under shared maintenance exclusion, checks that the last backup is accepted and under two hours old, snapshots only declared code/configuration files, installs compatible backup helpers first and arms durable resume journal version 3 for the collector timer and three existing writers. Recovery runs while the same lease is held, then releases the lease even on failure. Failed resume intent remains durable; do not continue activation after a recovery error. The HTTP socket is root-owned 0600; the gateway runs as <code>haven-wishlist-web</code> with AF_UNIX only and no private database or model/Telegram credentials. The Telegram sender runs as a companion to the existing coordinator and stops with it during backups.</p>
 </div>
 <div class="paragraph">
 <p>The initial rollout does not alter Serve automatically. Inspect the existing configuration and verify the local HTTP socket and owner denials before adding exactly this route (Tailscale 1.104.5 was inspected on the pilot; 1.104.4 source documents Unix proxying):</p>
