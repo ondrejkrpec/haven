@@ -7,6 +7,7 @@ import sqlite3
 
 
 MULTI_OFFER_SCHEMA = 10
+PRICE_WATCH_SCHEMA = 11
 
 # Execute statements individually: executescript can commit an open transaction.
 MIGRATIONS = ((
@@ -161,6 +162,23 @@ MIGRATIONS = ((
     "CREATE UNIQUE INDEX offers_primary ON offers (entry_id, owner_id) WHERE is_primary = 1",
     """CREATE UNIQUE INDEX offers_active_shop ON offers (entry_id, owner_id, shop_host)
         WHERE disabled_at IS NULL""",
+), (
+    """CREATE TABLE price_watches (
+        entry_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL,
+        target_cents INTEGER NOT NULL CHECK (target_cents BETWEEN 1 AND 9999999999),
+        armed INTEGER NOT NULL CHECK (armed IN (0,1)),
+        FOREIGN KEY (entry_id, owner_id) REFERENCES entries (entry_id, owner_id))""",
+    """CREATE TABLE price_alerts (
+        id INTEGER PRIMARY KEY, entry_id TEXT NOT NULL, owner_id TEXT NOT NULL,
+        observed_at TEXT NOT NULL, label TEXT NOT NULL, shop TEXT NOT NULL,
+        price_cents INTEGER NOT NULL, target_cents INTEGER NOT NULL, read_at TEXT,
+        telegram_state TEXT NOT NULL DEFAULT 'pending' CHECK (telegram_state IN
+            ('pending','sending','sent','failed','uncertain')),
+        telegram_after TEXT NOT NULL, telegram_attempt TEXT,
+        FOREIGN KEY (entry_id, owner_id) REFERENCES entries (entry_id, owner_id))""",
+    "CREATE INDEX price_alerts_owner ON price_alerts (owner_id, id DESC)",
+    "CREATE INDEX price_alerts_unread ON price_alerts (owner_id) WHERE read_at IS NULL",
+    "CREATE INDEX price_alerts_telegram ON price_alerts (owner_id, telegram_state, id)",
 ))
 
 
@@ -171,6 +189,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         try:
             self.multiple_offers = len(MIGRATIONS) >= MULTI_OFFER_SCHEMA
+            self.price_watch = len(MIGRATIONS) >= PRICE_WATCH_SCHEMA
             initial_version = self.db.execute("PRAGMA user_version").fetchone()[0]
             rebuild = self.multiple_offers and initial_version < MULTI_OFFER_SCHEMA
             # Rebuild the parent table without deleting or rebinding its dependent rows.

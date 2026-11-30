@@ -10,7 +10,7 @@
     haven_web_modules: [wishlist_store, wishlist_domain, wishlist_contract, wishlist_protocol, wishlist_socket, wishlist_service,
                         wishlist_web_domain, wishlist_web_gateway, wishlist_dependencies, wishlist_operations,
                         wishlist_observability, wishlist_language, wishlist_language_contract, wishlist_model, wishlist_telegram,
-                        wishlist_collection, wishlist_media, wishlist_alza_history]
+                        wishlist_collection, wishlist_price_watch, wishlist_media, wishlist_alza_history]
   pre_tasks:
     - name: Require the explicit deployment and private owner configuration
       ansible.builtin.assert:
@@ -19,6 +19,7 @@
           - haven_wishlist_web_authorized | default(false) | bool
           - not ansible_check_mode
           - haven_wishlist_web_origin is defined
+          - haven_wishlist_web_origin is match('^https://[A-Za-z0-9.-]+(:443)?$')
           - haven_wishlist_web_owner_login is defined
           - haven_wishlist_web_dependencies is defined
         fail_msg: This is an explicit online upgrade; review source and take an accepted backup first.
@@ -190,6 +191,14 @@
             mode: '0640'
           loop: "{{ haven_web_modules }}"
 
+        - name: Install the owner-only Telegram notification sender
+          ansible.builtin.copy:
+            src: ../scripts/wishlist_notify.py
+            dest: /var/lib/haven/haven-tools/scripts/wishlist_notify.py
+            owner: root
+            group: haven
+            mode: '0640'
+
         - name: Inspect the available dashboard aggregate readers
           ansible.builtin.stat:
             path: "{{ item.path }}"
@@ -323,14 +332,15 @@
             group: root
             mode: '0644'
           loop: [haven-wishlist.service, haven-wishlist-web.socket, haven-wishlist-web.service,
-                 haven-wishlist-collector.path, haven-wishlist-preview.service, haven-wishlist-language.service]
+                 haven-wishlist-collector.path, haven-wishlist-preview.service, haven-wishlist-language.service,
+                 haven-wishlist-notify.service]
 
         - name: Verify installed units before loading them
           ansible.builtin.command:
             argv: [systemd-analyze, verify, /etc/systemd/system/haven-wishlist.service,
                    /etc/systemd/system/haven-wishlist-web.socket, /etc/systemd/system/haven-wishlist-web.service,
                    /etc/systemd/system/haven-wishlist-collector.path, /etc/systemd/system/haven-wishlist-preview.service,
-                   /etc/systemd/system/haven-wishlist-language.service]
+                   /etc/systemd/system/haven-wishlist-language.service, /etc/systemd/system/haven-wishlist-notify.service]
           changed_when: false
 
         - name: Reload unit definitions
@@ -377,4 +387,10 @@
       ansible.builtin.systemd_service:
         name: haven-wishlist-web.service
         state: restarted
+        enabled: true
+
+    - name: Start the Telegram sender as a companion to the coordinator
+      ansible.builtin.systemd_service:
+        name: haven-wishlist-notify.service
+        state: started
         enabled: true

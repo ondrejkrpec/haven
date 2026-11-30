@@ -1,6 +1,7 @@
 """Shared web/Telegram state, monetary history, replay and migration boundaries."""
 
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 import os
 from pathlib import Path
 import sqlite3
@@ -8,11 +9,15 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
+from urllib.error import HTTPError
 
 from scripts.wishlist_collection import Collection
 from scripts.wishlist_domain import Wishlist
 from scripts.backup_runtime import PauseJournal
 from scripts.wishlist_operations import WEB_UPGRADE_UNITS
+from scripts.wishlist_notify import deliver_once
+from scripts.wishlist_price_watch import telegram_request
+from scripts.wishlist_service import Server
 from scripts.wishlist_collector import request as socket_request
 from scripts.wishlist_telegram import TelegramApplication
 from scripts.wishlist_web_domain import WebApplication, WebServer
@@ -46,14 +51,131 @@ class WebDomainTests(unittest.TestCase):
     def get(self, entry):
         return self.call("get", {"entry_id": entry["entry_id"]})["data"]["entry"]
 
-    def observe(self, price="1000.00", availability="in_stock"):
+    def observe(self, price="1000.00", availability="in_stock", *, failed=False):
         collection = Collection(self.domain)
         admitted = collection.handle({"protocol_version": 1, "operation": "collection.claim", "claim_id": uuid4().hex})
         self.assertEqual(admitted["code"], "ok", admitted)
         result = {"status": "ok", "reason": "structured_offer_candidate" if price else "source_out_of_stock",
                   "http_status": 200, "retry_after": 0, "offer": {"name": "Synthetic product", "sku": "SYNTHETIC-1",
                   "price": price, "currency": "CZK" if price else None, "availability": availability, "conditions_verification": "not_verified"}}
-        self.assertEqual(collection.handle({"protocol_version": 1, "operation": "collection.complete", "job": admitted["job"], "result": result})["code"], "ok")
+        if failed:
+            result = {"status": "failed", "reason": "network_failed", "http_status": None, "retry_after": 0}
+        self.assertEqual(collection.handle({"protocol_version": 1, "operation": "collection.complete",
+                                            "job": admitted["job"], "result": result})["code"], "ok")
+
+    def test_price_watch_crosses_once_and_rearms_only_after_verified_rebound(self):
+        entry = self.add()
+        self.assertIsNone(self.get(entry)["price_watch_target_cents"])
+        self.assertEqual(self.change("set_price_watch", entry, target_cents=True)["code"], "invalid_request")
+        self.assertTrue(self.change("set_price_watch", entry, target_cents=90000)["committed"])
+        self.assertEqual(self.change("set_price_watch", entry, target_cents=80000)["code"], "conflict")
+        self.assertEqual(self.get(entry)["price_watch_target_cents"], 90000)
+        self.observe("1000.00")
+        self.now += timedelta(seconds=1)
+        self.assertTrue(self.change("add_offer", self.get(entry), url="https://www.fabini.cz/products/synthetic",
+                                    same_variant=True)["committed"])
+        self.observe("850.00")
+        first = self.call("notifications", {})["data"]
+        self.assertEqual(first["unread"], 1)
+        self.assertEqual((first["alerts"][0]["price_cents"], first["alerts"][0]["shop"]), (85000, "www.fabini.cz"))
+        alert_id = first["alerts"][0]["id"]
+        self.assertEqual(self.call("read_notification", {"id": alert_id})["code"], "ok")
+        self.assertEqual(self.call("read_notification", {"id": alert_id})["code"], "ok")
+        self.assertEqual(self.call("notifications", {})["data"]["unread"], 0)
+        self.assertTrue(self.call("notifications", {})["data"]["alerts"][0]["read_at"])
+        for pair in (("950.00", "850.00"), (None, "950.00"), ("875.00", "950.00")):
+            self.now += timedelta(days=1)
+            for price in pair:
+                self.observe(price, failed=price is None)
+                self.now += timedelta(seconds=1)
+            self.assertEqual(len(self.call("notifications", {})["data"]["alerts"]), 1)
+        self.now += timedelta(days=1)
+        self.observe("900.00")
+        self.now += timedelta(seconds=1)
+        self.observe("950.00")
+        self.assertEqual(len(self.call("notifications", {})["data"]["alerts"]), 1)
+        self.now += timedelta(days=1)
+        self.observe("899.99")
+        self.observe("850.00")
+        later = self.call("notifications", {})["data"]
+        self.assertEqual([row["price_cents"] for row in later["alerts"]], [89999, 85000])
+        self.assertEqual(later["unread"], 1)
+        self.assertEqual(self.call("notifications", {"before": later["alerts"][0]["id"]})["data"]["alerts"][0]["id"], alert_id)
+        self.assertTrue(self.change("set_price_watch", self.get(entry), target_cents=None)["committed"])
+        self.now += timedelta(days=1)
+        self.observe("500.00")
+        self.observe("500.00")
+        self.assertEqual(len(self.call("notifications", {})["data"]["alerts"]), 2)
+
+    def test_muted_watch_waits_for_a_fresh_low_and_survives_restart(self):
+        entry = self.add(mode="recurring")
+        self.change("set_price_watch", entry, target_cents=85000)
+        self.change("purchase", self.get(entry), unit_price="800")
+        self.observe("799.00")
+        self.assertEqual(self.call("notifications", {})["data"]["alerts"], [])
+        self.change("unmute", self.get(entry))
+        self.now += timedelta(days=1)
+        self.observe(None, availability="out_of_stock")
+        self.assertEqual(self.call("notifications", {})["data"]["alerts"], [])
+        self.now += timedelta(days=1)
+        self.observe("750.00")
+        self.domain.close()
+        self.domain = Wishlist(self.path, bot_id=BOT, owner_id=OWNER, clock=lambda: self.now)
+        self.application = WebApplication(self.domain)
+        self.assertEqual(self.get(entry)["price_watch_target_cents"], 85000)
+        self.assertEqual(self.call("notifications", {})["data"]["unread"], 1)
+
+    def test_telegram_delivers_one_alert_and_does_not_retry_uncertain_sends(self):
+        entry = self.add()
+        self.change("set_price_watch", entry, target_cents=90000)
+        self.observe("850.00")
+        sent = []
+        def telegram(token, method, **kwargs):
+            sent.append((method, kwargs))
+            if len(sent) == 1:
+                raise HTTPError("https://example.invalid", 429, "synthetic", {},
+                                BytesIO(b'{"parameters":{"retry_after":5}}'))
+            if len(sent) == 3:
+                raise TimeoutError("synthetic missing delivery acknowledgement")
+            return {"message_id": 1, "chat": {"id": int(OWNER)}}
+        def connect(message):
+            return telegram_request(self.domain, message)
+        def deliver():
+            return deliver_once(connect, BOT + ":synthetic", "https://haven.example", call=telegram)
+
+        self.assertTrue(deliver())
+        self.assertFalse(deliver())
+        self.now += timedelta(seconds=5)
+        self.assertTrue(deliver())
+        self.assertFalse(deliver())
+        method, kwargs = sent[-1]
+        self.assertEqual(method, "sendMessage")
+        self.assertEqual(kwargs["chat_id"], int(OWNER))
+        self.assertNotIn("parse_mode", kwargs)
+        self.assertIn("https://haven.example/wishlist/items/" + entry["entry_id"], kwargs["text"])
+        self.now += timedelta(days=1)
+        self.observe("900.00")
+        self.now += timedelta(days=1)
+        self.observe("800.00")
+        self.assertTrue(deliver())
+        self.now += timedelta(minutes=2)
+        self.assertFalse(deliver())
+        self.assertEqual(self.call("notifications", {})["data"]["unread"], 2)
+        self.assertEqual([row[0] for row in self.domain.store.db.execute("SELECT telegram_state FROM price_alerts ORDER BY id")],
+                         ["sent", "uncertain"])
+
+        self.now += timedelta(days=1)
+        self.observe("950.00")
+        self.now += timedelta(days=1)
+        self.observe("800.00")
+        request = {"protocol_version": 1, "operation": "notification.claim"}
+        claimed = connect(request)
+        self.assertEqual(claimed["code"], "ok")
+        self.assertEqual(connect(request)["code"], "empty")
+        self.now += timedelta(seconds=61)
+        self.assertEqual(connect(request)["code"], "empty")
+        self.assertFalse(deliver())
+        self.assertEqual(len(sent), 3)
 
     def test_owner_scoped_mutations_are_atomic_replay_safe_and_versioned(self):
         entry = self.add()
@@ -450,18 +572,29 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory(prefix="hw6-") as temporary:
             root = Path(temporary)
             domain = Wishlist(root / "db", bot_id=BOT, owner_id=OWNER, web_enabled=True)
-            server = WebServer(domain, root / "web.sock", ingress_uid=os.geteuid())
+            web_directory = root / "web"
+            web_directory.mkdir(mode=0o700)
+            server = WebServer(domain, web_directory / "web.sock", ingress_uid=os.geteuid())
+            ingress = Server(domain, root / "coordinator.sock", ingress_uid=os.geteuid())
             await server.start()
-            endpoint = {"socket": str(root / "web.sock"), "service_uid": os.geteuid()}
+            endpoint = {"socket": str(web_directory / "web.sock"), "service_uid": os.geteuid()}
             try:
+                await ingress.start()
                 result = await socket_request(endpoint, {"protocol_version": 1, "operation": "web.list", "request_id": uuid4().hex, "arguments": {}})
                 self.assertEqual(result["code"], "ok")
                 result = await socket_request(endpoint, {"protocol_version": 1, "operation": "collection.claim", "claim_id": uuid4().hex})
                 self.assertEqual(result["code"], "invalid_request")
+                claim = {"protocol_version": 1, "operation": "notification.claim"}
+                self.assertEqual((await socket_request(endpoint, claim))["code"], "invalid_request")
+                coordinator = endpoint | {"socket": str(root / "coordinator.sock")}
+                self.assertEqual((await socket_request(coordinator, claim))["code"], "empty")
+                ingress.ingress_uid += 1
+                self.assertEqual((await socket_request(coordinator, claim))["code"], "denied")
                 server.ingress_uid += 1
                 result = await socket_request(endpoint, {"protocol_version": 1, "operation": "web.list", "request_id": uuid4().hex, "arguments": {}})
                 self.assertEqual(result["code"], "denied")
             finally:
+                await ingress.close()
                 await server.close()
                 domain.close()
 
@@ -571,13 +704,15 @@ class RecoveryTests(unittest.TestCase):
             domain = Wishlist(path, **settings)
             try:
                 db = domain.store.db
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], len(MIGRATIONS))
                 self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
                 self.assertEqual(dict(db.execute("SELECT * FROM offers").fetchone()),
                                  offer | {"is_primary": 1, "disabled_at": None})
                 self.assertEqual(dict(db.execute("SELECT * FROM collection_jobs").fetchone()), job)
                 self.assertEqual(dict(db.execute("SELECT * FROM observations").fetchone()), observation)
+                self.assertEqual(db.execute("SELECT count(*) FROM price_watches").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT count(*) FROM price_alerts").fetchone()[0], 0)
             finally:
                 domain.close()
 

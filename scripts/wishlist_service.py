@@ -103,6 +103,9 @@ class Server(PeerServer):
         return result
 
     async def _respond(self, request):
+        if request.get("operation") in ("notification.claim", "notification.finish"):
+            from scripts.wishlist_price_watch import telegram_request
+            return telegram_request(self.domain, request)
         if set(request) == {"protocol_version", "operation", "event"}:
             if type(request["protocol_version"]) is not int or request["protocol_version"] != 1:
                 return self.domain.response(None, "invalid_request")

@@ -59,8 +59,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def rpc(token, method, **data):
-    # Only used in the owner's terminal with no gateway poller. Errors may hold
-    # the credential-bearing URL, so callers expose fixed diagnostics only.
+    # Errors may hold the credential-bearing URL, so callers expose fixed
+    # diagnostics only. Only enrollment uses getUpdates.
     request = urllib.request.Request(
         "https://api.telegram.org/bot" + token + "/" + method,
         data=json.dumps(data).encode(), headers={"Content-Type": "application/json"},

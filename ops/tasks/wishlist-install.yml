@@ -82,6 +82,7 @@
     - wishlist_retention
     - wishlist_observability
     - wishlist_collection
+    - wishlist_price_watch
     - wishlist_collector
     - wishlist_fetch
     - wishlist_extract

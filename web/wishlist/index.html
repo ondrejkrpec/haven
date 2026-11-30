@@ -19,6 +19,15 @@
   <header class="topbar" data-startup-content>
     <a href="./" class="brand" translate="no" aria-label="Haven, wishlist"><span class="brand-mark" aria-hidden="true">h.</span> haven</a>
     <span class="preview-badge"><span data-icon="lock"></span> Interaktivní návrh · ukázková data</span>
+    <div class="notifications" id="notifications" hidden>
+      <button type="button" class="icon-button" id="notifications-toggle" aria-label="Upozornění"
+        aria-expanded="false" aria-controls="notifications-panel"><span data-icon="bell"></span><span id="unread-count" aria-hidden="true" hidden></span></button>
+      <section class="notifications-panel" id="notifications-panel" aria-labelledby="notifications-title" hidden>
+        <header><h2 id="notifications-title" tabindex="-1">Upozornění</h2>
+          <button type="button" class="icon-button" id="notifications-close" aria-label="Zavřít upozornění"><span data-icon="close"></span></button></header>
+        <div id="notifications-content"></div>
+      </section>
+    </div>
   </header>
   <main id="main" tabindex="-1">
     <div id="overview">
