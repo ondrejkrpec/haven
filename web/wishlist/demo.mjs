@@ -1,4 +1,4 @@
-import {dayKey, dayShift} from './model.mjs';
+import {dayKey, dayShift, recordPurchase} from './model.mjs';
 
 /** Entirely synthetic products, shops, prices and purchases. */
 export function demoState(now = new Date()) {
@@ -24,6 +24,20 @@ export function demoState(now = new Date()) {
       createdAt: observations[0].at, checkedAt: availability === 'out_of_stock' ? now.toISOString() : observations.at(-1).at,
       availability, collection, observations, purchases: [], state: 'active', removedAt: null,
       mutedUntil: index === 4 ? new Date(now.getTime() + 23 * 86400000).toISOString() : null, lifecycleRevision: 0};
+  });
+  const examples = [
+    [0, 'Skleněná konvice · 1,2 l', 'Kuchyně', today, '1290', 1],
+    [4, 'Náhradní filtry · 3 kusy', 'Domácnost', today, '690', 2],
+    [5, 'Bavlněný svetr · tmavě modrý', 'Oblečení', today, null, 1],
+    [6, 'Atlas českých zahrad', 'Dárky', dayShift(today, -35), '460', 1],
+  ];
+  examples.forEach(([source, name, category, date, price, quantity], index) => {
+    const entry = {...entries[source], id:`receipt-example-${index}`, name, category, mode:'once',
+      url:`https://store.example.com/products/receipt-${index + 1}`, purchases:[]};
+    const purchase = recordPurchase(entry, {price:price ?? '0', quantity, date}, now.toISOString());
+    purchase.id = `sample-${examples.length - index}`;
+    if (price == null) purchase.unitCents = null;
+    entries.push(entry);
   });
   return {version: 1, entries};
 }

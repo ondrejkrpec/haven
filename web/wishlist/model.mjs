@@ -116,7 +116,7 @@ export function remainingDays(entry, now = new Date()) {
 }
 export function entryMatches(entry, filters) {
   const state = entry.removedAt ? 'removed' : entry.state;
-  if (filters.state === 'default' ? !['active'].includes(state) : filters.state !== 'all' && state !== filters.state) return false;
+  if (filters.state === 'default' ? state !== 'active' : !['all', 'history'].includes(filters.state) && state !== filters.state) return false;
   if (filters.state === 'all' && entry.removedAt) return false;
   if (filters.category && entry.category !== filters.category) return false;
   if (filters.shop && new URL(entry.url).hostname !== filters.shop) return false;
@@ -200,22 +200,29 @@ export function shiftStatisticsDate(anchor, period, offset) {
   else shifted.setUTCMonth(month-1+offset);
   return shifted.toISOString().slice(0,10);
 }
-export function purchaseStatistics(entries, {period='month',date=dayKey(new Date()),filters}) {
+export function purchaseStatistics(entries, {period='month',date=dayKey(new Date()),filters,purchaseCursor}) {
   const {start,end} = statisticsPeriod(period,date);
   const empty = () => ({count:0,unknown_price:0,unknown_reference:0,spending:0n,savings:0n});
   const groups = new Map(CATEGORIES.filter(c => !filters.category || filters.category===c).map(c=>[c,empty()]));
+  const purchases = [];
   for (const entry of entries) {
     if (!entryMatches(entry,{...filters,category:''})) continue;
     for (const purchase of entry.purchases) {
-      const group = groups.get(purchase.category || 'Nezařazeno');
+      const category = purchase.category || 'Nezařazeno';
+      const group = groups.get(category);
       if (!group || purchase.voidedAt || start && (purchase.date < start || purchase.date > end)) continue;
       group.count++;
-      if (purchase.unitCents == null) group.unknown_price++;
+      const {id, quantity, unitCents, reference} = purchase;
+      const spending = unitCents == null ? null : BigInt(unitCents) * BigInt(quantity);
+      const savings = spending == null || reference == null ? null : (BigInt(reference) - BigInt(unitCents)) * BigInt(quantity);
+      if (spending == null) group.unknown_price++;
       else {
-        group.spending += BigInt(purchase.unitCents)*BigInt(purchase.quantity);
-        if (purchase.reference == null) group.unknown_reference++;
-        else group.savings += (BigInt(purchase.reference)-BigInt(purchase.unitCents))*BigInt(purchase.quantity);
+        group.spending += spending;
+        if (savings == null) group.unknown_reference++;
+        else group.savings += savings;
       }
+      if (purchaseCursor !== undefined) purchases.push({id, entry_id:entry.id, label:entry.name, date:purchase.date,
+        category, quantity, unit_price:unitCents, reference, spending:spending?.toString() ?? null, savings:savings?.toString() ?? null});
     }
   }
   const total=empty();
@@ -223,7 +230,14 @@ export function purchaseStatistics(entries, {period='month',date=dayKey(new Date
   const project=group=>({...group,
     spending:!group.count || group.count>group.unknown_price ? String(group.spending) : null,
     savings:!group.count || group.count>group.unknown_price+group.unknown_reference ? String(group.savings) : null});
-  return {period,date,start,end,total:project(total),categories:[...groups].map(([category,group])=>({category,...project(group)}))};
+  const result = {period,date,start,end,total:project(total),categories:[...groups].map(([category,group])=>({category,...project(group)}))};
+  if (purchaseCursor !== undefined) {
+    const offset = Number(purchaseCursor ?? 0), end = offset + 20;
+    purchases.sort((a, b) => b.date.localeCompare(a.date) || String(b.id).localeCompare(String(a.id)));
+    result.purchases = purchases.slice(offset, end);
+    result.purchase_cursor = purchases.length > end ? String(end) : null;
+  }
+  return result;
 }
 export function createEntry({url, name, category, mode, note = ''}, now = new Date().toISOString()) {
   if (!CATEGORIES.includes(category) || !['once', 'recurring'].includes(mode)) throw new Error('Vyber kategorii a způsob nákupu.');

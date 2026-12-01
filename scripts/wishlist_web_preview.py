@@ -28,7 +28,9 @@ class PreviewHandler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         route = urlsplit(self.path).path
-        asset = ASSETS["/"] if re.fullmatch(r"/items/[a-zA-Z0-9_-]{1,80}/?", route) else ASSETS.get(route)
+        asset = ASSETS.get(route)
+        if route in ("/statistics", "/statistics/") or re.fullmatch(r"/items/[a-zA-Z0-9_-]{1,80}/?", route):
+            asset = ASSETS["/"]
         if asset is None:
             self.send_error(404)
             return

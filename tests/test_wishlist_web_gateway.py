@@ -136,6 +136,15 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.call(path + "/api/command")["status"], "404 Not Found")
         self.assertEqual(self.call(path, headers={"HTTP_TAILSCALE_USER_LOGIN": ""})["status"], "403 Forbidden")
 
+    def test_statistics_link_uses_the_same_owner_authenticated_shell(self):
+        for path in ("/statistics", "/statistics/"):
+            response = self.call(path)
+            self.assertEqual(response["status"], "200 OK")
+            self.assertIn(b'href="/wishlist/statistics"', response["body"])
+            self.assertIn(b'src="/wishlist/app.mjs"', response["body"])
+            self.assertEqual(self.call(path, headers={"HTTP_TAILSCALE_USER_LOGIN": ""})["status"], "403 Forbidden")
+        self.assertEqual(self.call("/statistics/api/command")["status"], "404 Not Found")
+
     def test_owner_supplied_fonts_are_optional_same_origin_assets(self):
         self.assertEqual(self.call("/general-sans.woff2")["status"], "404 Not Found")
         with tempfile.TemporaryDirectory() as directory:

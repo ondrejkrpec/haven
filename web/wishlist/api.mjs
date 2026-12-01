@@ -84,9 +84,14 @@ export async function list() {
   }
   return entries;
 }
-export async function statistics({period,date,filters}) {
-  const response=await command('statistics',{period,date,filters:{...filters,category:filters.category?categoryCode(filters.category):''}});
-  return {...response.data,categories:response.data.categories.map(group=>({...group,category:categoryNames[group.category]}))};
+export async function statistics({period, date, filters, purchaseCursor}, signal) {
+  const args = {period, date, filters:{...filters, category:filters.category ? categoryCode(filters.category) : ''}};
+  if (purchaseCursor !== undefined) args.purchase_cursor = purchaseCursor;
+  const {data} = await command('statistics', args, requestId(), true, signal);
+  return {...data,
+    categories:data.categories.map(group => ({...group, category:categoryNames[group.category]})),
+    ...(data.purchases && {purchases:data.purchases.map(purchase => ({...purchase, category:categoryNames[purchase.category]}))}),
+  };
 }
 async function readPages(kind, args) {
   let cursor;

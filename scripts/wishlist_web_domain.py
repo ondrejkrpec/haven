@@ -5,6 +5,7 @@ import calendar
 from datetime import datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
+from heapq import heappush, heappushpop
 import hmac
 import json
 import re
@@ -24,6 +25,8 @@ REQUEST = re.compile(r"[a-f0-9]{32}\Z")
 MAX_ALTERNATIVES = 5
 STATISTICS_ENTRIES = 10000
 STATISTICS_PURCHASES = 128000
+STATISTICS_PAGE_SIZE = 20
+PURCHASE_CURSOR = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}):([1-9][0-9]{0,18})\Z")
 
 
 class StatisticsLimit(ValueError):
@@ -32,8 +35,16 @@ class StatisticsLimit(ValueError):
 
 def statistics(domain, db, args):
     """Read one owner-scoped snapshot; sum exact integer halere without SQL overflow."""
-    if set(args) - {"period", "date", "filters"}:
+    if set(args) - {"period", "date", "filters", "purchase_cursor"}:
         raise ValueError("statistics_arguments")
+    include_purchases = "purchase_cursor" in args
+    cursor = args.get("purchase_cursor")
+    before = None
+    if cursor is not None:
+        match = PURCHASE_CURSOR.fullmatch(cursor) if isinstance(cursor, str) else None
+        if match is None or int(match[2]) >= 2**63:
+            raise ValueError("statistics_purchase_cursor")
+        before = (datetime.strptime(match[1], "%Y-%m-%d").date().isoformat(), int(match[2]))
     now = domain.clock()
     period = args.get("period", "month")
     selected = args.get("date", now.astimezone(domain.zone).date().isoformat())
@@ -52,7 +63,7 @@ def statistics(domain, db, args):
     if not isinstance(supplied, dict) or set(supplied) - set(filters) or any(not isinstance(v, str) for v in supplied.values()):
         raise ValueError("statistics_filters")
     filters.update(supplied)
-    if (filters["state"] not in ("default", "all", "purchased", "removed")
+    if (filters["state"] not in ("default", "all", "purchased", "removed", "history")
             or filters["category"] not in ("", *CATEGORIES)
             or filters["mode"] not in ("", "once", "recurring")
             or filters["stock"] not in ("", "unknown", "in_stock", "out_of_stock", "preorder", "backorder", "limited", "discontinued")
@@ -63,14 +74,15 @@ def statistics(domain, db, args):
                             (domain.owner_id, domain.owner_id, STATISTICS_ENTRIES + 1)).fetchall()
     if len(candidates) > STATISTICS_ENTRIES:
         raise StatisticsLimit("statistics_entries")
-    matching = set()
+    matching = {}
+    needle = filters["search"].strip().lower()
     for row in candidates:
         entry = domain._entry(db, row["entry_id"])
         state = entry["state"]
         expected = filters["state"]
         if (expected == "default" and state != "active"
                 or expected == "all" and state == "removed"
-                or expected not in ("default", "all") and state != expected):
+                or expected in ("purchased", "removed") and state != expected):
             continue
         availability = (entry["latest_availability"] or entry["latest_observation"] or {}).get("availability", "unknown")
         if (filters["shop"] and entry["shop_host"] != filters["shop"]
@@ -81,11 +93,13 @@ def statistics(domain, db, args):
         if not label:
             named = db.execute("SELECT name FROM observations WHERE offer_id=? ORDER BY sequence DESC LIMIT 1", (entry["offer_id"],)).fetchone()
             label = named[0] if named else entry["shop_host"]
-        if filters["search"].strip().lower() in label.lower():
-            matching.add(entry["entry_id"])
+        if needle in label.lower():
+            matching[entry["entry_id"]] = label
     groups = {category: {"count": 0, "unknown_price": 0, "unknown_reference": 0, "spending": 0, "savings": 0}
               for category in CATEGORIES if not filters["category"] or category == filters["category"]}
-    rows = db.execute("SELECT * FROM purchases WHERE owner_id=? AND voided_at IS NULL ORDER BY sequence LIMIT ?",
+    page = []
+    rows = db.execute("""SELECT sequence,entry_id,category,purchase_date,purchased_at,unit_price,quantity,reference_price
+        FROM purchases WHERE owner_id=? AND voided_at IS NULL ORDER BY sequence LIMIT ?""",
                       (domain.owner_id, STATISTICS_PURCHASES + 1))
     for index, purchase in enumerate(rows):
         if index == STATISTICS_PURCHASES:
@@ -98,14 +112,23 @@ def statistics(domain, db, args):
         group = groups[purchase["category"]]
         group["count"] += 1
         price, quantity, reference = purchase["unit_price"], purchase["quantity"], purchase["reference_price"]
+        spending = price * quantity if price is not None else None
+        savings = (reference - price) * quantity if price is not None and reference is not None else None
         if price is None:
             group["unknown_price"] += 1
         else:
-            group["spending"] += price * quantity
+            group["spending"] += spending
             if reference is None:
                 group["unknown_reference"] += 1
             else:
-                group["savings"] += (reference - price) * quantity
+                group["savings"] += savings
+        key = (purchased, purchase["sequence"])
+        if include_purchases and (before is None or key < before):
+            record = (key, purchase, spending, savings)
+            if len(page) <= STATISTICS_PAGE_SIZE:
+                heappush(page, record)
+            else:
+                heappushpop(page, record)
     total = {key: sum(group[key] for group in groups.values()) for key in ("count", "unknown_price", "unknown_reference", "spending", "savings")}
 
     def project(group):
@@ -114,8 +137,18 @@ def statistics(domain, db, args):
                 "spending": str(group["spending"]) if not group["count"] or group["count"] > group["unknown_price"] else None,
                 "savings": str(group["savings"]) if not group["count"] or group["count"] > group["unknown_price"] + group["unknown_reference"] else None}
 
-    return {"period": period, "date": selected, "start": start, "end": end, "generated_at": stamp(now),
-            "total": project(total), "categories": [{"category": category, **project(group)} for category, group in groups.items()]}
+    result = {"period": period, "date": selected, "start": start, "end": end, "generated_at": stamp(now),
+              "total": project(total), "categories": [{"category": category, **project(group)} for category, group in groups.items()]}
+    if include_purchases:
+        ordered = sorted(page, reverse=True)[:STATISTICS_PAGE_SIZE]
+        result["purchases"] = [
+            {"id": str(key[1]), "entry_id": row["entry_id"], "label": matching[row["entry_id"]], "date": key[0],
+             "category": row["category"], "quantity": row["quantity"], "unit_price": row["unit_price"],
+             "reference": row["reference_price"], "spending": str(spending) if spending is not None else None,
+             "savings": str(savings) if savings is not None else None}
+            for key, row, spending, savings in ordered]
+        result["purchase_cursor"] = ":".join(map(str, ordered[-1][0])) if len(page) > STATISTICS_PAGE_SIZE else None
+    return result
 
 
 def activate(domain):

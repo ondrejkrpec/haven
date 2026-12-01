@@ -1,9 +1,11 @@
 import {CATEGORIES, money, dayKey, priceStats, priceHistory, comparison, remainingDays, visibleEntries,
   RECENT_DAYS, signals, validURL,
   createEntry, updateEntry, recordPurchase, correctPurchase, voidPurchase,
-  removeEntry, restoreEntry, resumeNotifications, inputMoney, parseMoney} from './model.mjs';
+  removeEntry, restoreEntry, resumeNotifications, inputMoney, parseMoney,
+  purchaseStatistics, shiftStatisticsDate} from './model.mjs';
 const live = document.querySelector('meta[name="haven-mode"]')?.content === 'production';
 const overviewPath = live ? '/wishlist/' : '/';
+const statisticsPath = overviewPath + 'statistics';
 const detailPath = live ? /^\/wishlist\/items\/(wi_[a-f0-9]{32})\/?$/ : /^\/items\/([a-zA-Z0-9_-]{1,80})\/?$/;
 const fontsReady = prepareFonts();
 const api = live ? await import('./api.mjs') : null;
@@ -31,6 +33,7 @@ const $ = selector => document.querySelector(selector);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths = {
   back:'m10 6-6 6 6 6M4 12h16',
+  previous:'m15 6-6 6 6 6', next:'m9 6 6 6-6 6', statistics:'M4 20h16M6 16v-4m6 4V8m6 8V4',
   plus:'M12 5v14M5 12h14', close:'m6 6 12 12M6 18 18 6', search:'M21 21l-4.4-4.4M19 10.5a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0Z',
   lock:'M6 10h12v11H6zM8 10V6a4 4 0 0 1 8 0v4',
   package:'m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 9v9m-8-13.5 8 4.5 8-4.5M8 5.25l8 4.5',
@@ -97,6 +100,8 @@ const pendingActions = new Map(), refreshing = new Set();
 let toastReturn, highlightedId, highlightTimer;
 let watchDraft = null, watchView = null, watchError = '', watchRequest = null, watchBusy = null;
 let inbox = null, inboxFailed = false, inboxGeneration = 0;
+let onStatistics = false, statisticsRequest, statisticsTimer;
+let statisticsDate, statisticsCursors;
 const rendered = new WeakMap();
 const failedCheck = entry => ['failed','blocked','stale'].includes(entry.collection);
 
@@ -193,6 +198,7 @@ function resetFilters() {
 $('#filter-category').insertAdjacentHTML('beforeend', CATEGORIES.map(c => `<option>${escape(c)}</option>`).join(''));
 const stockValues = ['in_stock','out_of_stock','unknown','preorder','backorder','limited','discontinued'];
 $('#filter-stock').insertAdjacentHTML('beforeend', stockValues.map(value => `<option value="${value}">${stock(value)}</option>`).join(''));
+$('#statistics-category').insertAdjacentHTML('beforeend', CATEGORIES.map(c => `<option>${escape(c)}</option>`).join(''));
 
 const events = {drop:'Zlevnění', rise:'Zdražení', stock:'Změny dostupnosti'};
 function renderActivity(entries, measured) {
@@ -304,6 +310,31 @@ function row(entry, measured) {
     ${type ? `<button type="button" class="row-action text-button" data-action="${type}" data-id="${id}" aria-label="${actionLabel}: ${name}">${icon(type === 'restore' ? 'restore' : 'bag')} ${actionLabel}</button>` : ''}</li>`;
 }
 
+function saveOverview() {
+  window.history.replaceState({
+    scroll:window.scrollY,
+    filters:filters(),
+    expanded:$('#more-filters').open,
+    focus:focusSelector(document.activeElement),
+  }, '', location.href);
+}
+
+function openStatistics() {
+  if (onStatistics) return;
+  const source = selected ? {} : filters();
+  if (!selected) saveOverview();
+  window.history.pushState({fromOverview:!selected, statisticsView:{category:source.category, search:source.search}}, '', statisticsPath);
+  showRoute();
+}
+
+function closeStatistics() {
+  if (window.history.state?.fromOverview) window.history.back();
+  else {
+    window.history.replaceState(null, '', overviewPath);
+    showRoute();
+  }
+}
+
 function openDetail(id) {
   if (!live && !entryById(id)) return;
   const path = overviewPath + 'items/' + id;
@@ -312,18 +343,14 @@ function openDetail(id) {
     showRoute();
     return;
   }
-  window.history.replaceState({
-    scroll:window.scrollY,
-    filters:filters(),
-    expanded:$('#more-filters').open,
-    focus:focusSelector(document.activeElement),
-  }, '', location.href);
-  window.history.pushState({fromWishlist:true}, '', path);
+  if (onStatistics) saveStatistics({scroll:window.scrollY, focus:focusSelector(document.activeElement)});
+  else saveOverview();
+  window.history.pushState(onStatistics ? {fromStatistics:true} : {fromWishlist:true}, '', path);
   showRoute();
 }
 
 function closeDetail() {
-  if (window.history.state?.fromWishlist) {
+  if (window.history.state?.fromWishlist || window.history.state?.fromStatistics) {
     window.history.back();
   } else {
     window.history.replaceState(null, '', overviewPath);
@@ -333,13 +360,27 @@ function closeDetail() {
 
 function showRoute() {
   const id = detailPath.exec(location.pathname)?.[1] ?? null;
-  $('#overview').hidden = id !== null;
+  const statistics = location.pathname === statisticsPath || location.pathname === statisticsPath + '/';
+  $('#overview').hidden = id !== null || statistics;
   $('#detail').hidden = id === null;
-  if (id === selected) return;
+  $('#statistics').hidden = !statistics;
+  if (statistics) $('#statistics-link').setAttribute('aria-current', 'page');
+  else $('#statistics-link').removeAttribute('aria-current');
+  if (id === selected && statistics === onStatistics) return;
+  if (onStatistics) {
+    clearTimeout(statisticsTimer);
+    statisticsRequest?.abort();
+  }
   const previous = selected;
   if (!undoAction) dismissToast();
   selected = id;
+  onStatistics = statistics;
   detailGeneration++;
+  if (statistics) {
+    document.title = 'Nákupy v číslech · Haven';
+    showStatistics();
+    return;
+  }
   if (!id) {
     document.title = 'Wishlist · Haven';
     if (previous === highlightedId) highlightTimer = setTimeout(() => { highlightedId = null; render(); }, 5500);
@@ -362,7 +403,7 @@ function showRoute() {
 }
 
 function restoreOverview() {
-  if (selected) return;
+  if (selected || onStatistics) return;
   const view = window.history.state;
   if (view?.filters) {
     $('#search').value = view.filters.search;
@@ -376,11 +417,144 @@ function restoreOverview() {
     render();
   }
   requestAnimationFrame(() => {
-    if (selected) return;
+    if (selected || onStatistics) return;
     window.scrollTo(0, view?.scroll ?? 0);
     if (!$('#editor').open) restoreFocus(view?.focus, '#list-title');
   });
 }
+
+const monthFormat = new Intl.DateTimeFormat('cs-CZ', {month:'long', year:'numeric', timeZone:'UTC'});
+const purchaseCount = count => `${numberFormat.format(count)} ${count === 1 ? 'nákup' : count >= 2 && count <= 4 ? 'nákupy' : 'nákupů'}`;
+
+function saveStatistics(position = {}) {
+  window.history.replaceState({...window.history.state, statisticsView:{
+    period:$('#statistics-period').value, date:statisticsDate, cursors:statisticsCursors,
+    search:$('#statistics-search').value, category:$('#statistics-category').value, ...position,
+  }}, '', location.href);
+}
+
+function showStatistics() {
+  const view = window.history.state?.statisticsView;
+  $('#statistics-period').value = view?.period ?? 'month';
+  $('#statistics-search').value = view?.search ?? '';
+  $('#statistics-category').value = view?.category ?? '';
+  statisticsDate = view?.date ?? dayKey(new Date());
+  statisticsCursors = view?.cursors ?? [null];
+  window.scrollTo(0, 0);
+  if (view?.scroll === undefined) shellReady.then(() => { if (onStatistics) $('#statistics-title').focus({preventScroll:true}); });
+  loadStatistics(view);
+}
+
+function updateStatistics(periodShift = 0) {
+  clearTimeout(statisticsTimer);
+  if (periodShift) {
+    const shifted = shiftStatisticsDate(statisticsDate, $('#statistics-period').value, periodShift);
+    statisticsDate = [shifted, dayKey(new Date())].sort()[0];
+  }
+  statisticsCursors = [null];
+  saveStatistics();
+  loadStatistics();
+}
+
+function savingsTone(cents) {
+  return cents == null || BigInt(cents) === 0n ? '' : BigInt(cents) > 0n ? ' gain' : ' loss';
+}
+
+function savingsValue(cents) {
+  return (savingsTone(cents) === ' gain' ? '+' : '') + money(cents);
+}
+
+function missingAmounts({unknown_price, unknown_reference}) {
+  return [unknown_price && `${purchaseCount(unknown_price)} bez zadané ceny`,
+    unknown_reference && `${purchaseCount(unknown_reference)} bez cenového průměru`].filter(Boolean).join(' · ');
+}
+
+function statisticsMarkup({total, categories, purchases, purchase_cursor}) {
+  const missing = missingAmounts(total);
+  const rows = purchases.map(purchase => `<li><dl class="ledger-row">
+    <div class="ledger-item"><dt class="sr-only">Položka</dt><dd><a class="item-title" href="${overviewPath}items/${escape(purchase.entry_id)}" id="receipt-${escape(purchase.id)}" data-action="detail" data-id="${escape(purchase.entry_id)}">${escape(purchase.label)}</a><span>${escape(purchase.category)}</span></dd></div>
+    <div class="ledger-date"><dt class="sr-only">Datum</dt><dd><time datetime="${escape(purchase.date)}">${calendarDate(purchase.date)}</time></dd></div>
+    <div class="ledger-amount"><dt>Zaplaceno</dt><dd><strong>${purchase.spending == null ? 'Cena nezadaná' : money(purchase.spending)}</strong><span>${numberFormat.format(purchase.quantity)} ks${purchase.unit_price == null ? '' : ` · ${money(purchase.unit_price)} za kus`}</span></dd></div>
+    <div class="ledger-difference"><dt>Úspora</dt><dd><strong class="${savingsTone(purchase.savings).trim()}">${savingsValue(purchase.savings)}</strong><span>${purchase.reference == null ? 'Průměr neznámý' : `Průměr ${money(purchase.reference)} / ks`}</span></dd></div>
+  </dl></li>`).join('');
+  const groups = categories.filter(group => group.count).map(group => `<tr><th scope="row">${escape(group.category)}${missingAmounts(group) ? `<small>${missingAmounts(group)}</small>` : ''}</th><td>${money(group.spending)}</td><td class="${savingsTone(group.savings).trim()}">${savingsValue(group.savings)}</td></tr>`).join('');
+  const page = statisticsCursors.length;
+  return `<dl class="statistics-summary">
+    <div><dt>Zaplaceno</dt><dd>${money(total.spending)}</dd></div>
+    <div><dt>Čistá úspora</dt><dd class="${savingsTone(total.savings).trim()}">${savingsValue(total.savings)}</dd></div>
+    <div><dt>Počet nákupů</dt><dd>${numberFormat.format(total.count)}</dd></div>
+  </dl>
+  <div class="statistics-notes">
+    ${missing ? `<p>${missing}</p>` : ''}
+    <details id="statistics-explainer"><summary>Jak se počítá úspora</summary><p>Rozdíl mezi uloženým 90denním průměrem při nákupu a zaplacenou cenou za kus se násobí počtem kusů. Nákup nad průměrem čistou úsporu snižuje. Stornované nákupy se nezapočítávají.</p></details>
+  </div>
+  <section class="purchase-ledger" aria-labelledby="ledger-title"><h2 id="ledger-title" tabindex="-1">Jednotlivé nákupy</h2>
+    ${rows ? `<div class="ledger-row ledger-heading" aria-hidden="true"><span>Položka</span><span>Datum</span><span>Zaplaceno</span><span>Úspora</span></div><ul role="list">${rows}</ul>` : '<p class="statistics-message">V tomto výběru nejsou žádné nákupy.</p>'}
+    ${page > 1 || purchase_cursor ? `<nav class="statistics-pages" aria-label="Stránky nákupů">
+      <button class="button secondary" id="statistics-prev-page" type="button" ${page === 1 ? 'disabled' : ''}>${icon('previous')} Předchozí</button>
+      <span>Strana ${page}</span>
+      <button class="button secondary" id="statistics-next-page" type="button" ${purchase_cursor ? '' : 'disabled'}>Další ${icon('next')}</button>
+    </nav>` : ''}
+  </section>
+  ${groups ? `<section class="statistics-categories" aria-labelledby="statistics-categories-title"><h2 id="statistics-categories-title">Podle kategorií</h2>
+    <table><thead><tr><th scope="col">Kategorie</th><th scope="col">Zaplaceno</th><th scope="col">Úspora</th></tr></thead><tbody>${groups}</tbody></table></section>` : ''}`;
+}
+
+async function loadStatistics(position) {
+  statisticsRequest?.abort();
+  const controller = new AbortController();
+  statisticsRequest = controller;
+  const {signal} = controller;
+  const period = $('#statistics-period').value;
+  $('#statistics-calendar').hidden = period === 'all';
+  $('#statistics-period-label').textContent = period === 'year' ? statisticsDate.slice(0,4) : monthFormat.format(new Date(statisticsDate + 'T12:00Z'));
+  const precision = period === 'year' ? 4 : 7;
+  $('#statistics-later').disabled = statisticsDate.slice(0, precision) >= dayKey(new Date()).slice(0, precision);
+  const content = $('#statistics-content');
+  const focused = content.contains(document.activeElement);
+  content.setAttribute('aria-busy', 'true');
+  renderMarkup(content, '<p class="statistics-message">Načítám nákupy…</p>');
+  setText($('#statistics-status'), 'Načítám nákupy.');
+  const options = {period, date:statisticsDate, purchaseCursor:statisticsCursors.at(-1), filters:{state:'history',
+    search:$('#statistics-search').value, category:$('#statistics-category').value}};
+  try {
+    const result = live ? await api.statistics(options, signal) : purchaseStatistics(state.entries, options);
+    if (signal.aborted) return;
+    renderMarkup(content, statisticsMarkup(result));
+    $('#statistics-prev-page')?.addEventListener('click', () => changeStatisticsPage());
+    $('#statistics-next-page')?.addEventListener('click', () => changeStatisticsPage(result.purchase_cursor));
+    setText($('#statistics-status'), purchaseCount(result.total.count));
+    if (position?.scroll !== undefined) {
+      restoreFocus(position.focus, '#ledger-title', content);
+      window.scrollTo(0, position.scroll ?? 0);
+    } else if (focused && document.activeElement === document.body) $('#ledger-title').focus();
+  } catch {
+    if (signal.aborted) return;
+    renderMarkup(content, '<p class="statistics-message">Přehled nákupů se nepodařilo načíst. <button class="text-button" id="statistics-retry" type="button">Zkusit znovu</button></p>');
+    $('#statistics-retry').addEventListener('click', () => loadStatistics());
+    setText($('#statistics-status'), 'Přehled nákupů se nepodařilo načíst.');
+    if (focused && document.activeElement === document.body) $('#statistics-retry').focus();
+  } finally {
+    if (!signal.aborted) content.setAttribute('aria-busy', 'false');
+  }
+}
+
+function changeStatisticsPage(cursor) {
+  if (cursor) statisticsCursors.push(cursor);
+  else statisticsCursors.pop();
+  saveStatistics();
+  loadStatistics();
+}
+
+for (const id of ['statistics-period', 'statistics-category']) $('#' + id).addEventListener('change', () => updateStatistics());
+$('#statistics-earlier').addEventListener('click', () => updateStatistics(-1));
+$('#statistics-later').addEventListener('click', () => updateStatistics(1));
+$('#statistics-search').addEventListener('input', () => {
+  clearTimeout(statisticsTimer);
+  statisticsCursors = [null];
+  statisticsRequest?.abort();
+  statisticsTimer = setTimeout(updateStatistics, 250);
+});
 
 async function loadDetail(id) {
   if (live) {
@@ -639,7 +813,8 @@ async function savePriceWatch(disable = false) {
 
 function renderDetail() {
   const entry = entryById(selected);
-  const back = `<a class="detail-back text-button" id="detail-close" data-action="back" href="${overviewPath}">${icon('back')} Zpět na wishlist</a>`;
+  const fromStatistics = window.history.state?.fromStatistics;
+  const back = `<a class="detail-back text-button" id="detail-close" data-action="back" href="${fromStatistics ? statisticsPath : overviewPath}">${icon('back')} ${fromStatistics ? 'Zpět na statistiky' : 'Zpět na wishlist'}</a>`;
   if (!entry) {
     renderMarkup($('#detail-content'), `${back}<h1 id="detail-title" tabindex="-1">${detailError ? 'Detail položky' : 'Načítám položku…'}</h1>
       ${detailError ? `<p class="detail-status warning" role="alert">${escape(detailError)}</p>
@@ -1086,6 +1261,8 @@ $('#editor-form').addEventListener('submit',async event=>{
 function action(button){
   const id=button.dataset.id,kind=button.dataset.action;
   if(button.getAttribute('aria-disabled') === 'true')return;
+  if(kind==='statistics'){openStatistics();return;}
+  if(kind==='statistics-back'){closeStatistics();return;}
   if(kind==='back'){closeDetail();return;}
   if(kind==='detail'){openDetail(id);return;}
   if(kind==='retry-history'){loadDetail(id);return;}
@@ -1469,13 +1646,13 @@ if(live){
     inboxClick(event);
   });
   loadInbox();
-  if (!selected) loadLive().catch(showLoadError);
+  if (!selected && !onStatistics) loadLive().catch(showLoadError);
   setInterval(() => {
     if (document.hidden || document.querySelector('dialog[open]')) return;
     if ($('#notifications-panel').hidden) loadInbox();
     if (selected) {
       if (!watchBusy && !document.activeElement.closest('.price-watch')) loadDetail(selected);
     }
-    else if (!loading) loadLive().catch(showLoadError);
+    else if (!loading && !onStatistics) loadLive().catch(showLoadError);
   }, 30000);
 }

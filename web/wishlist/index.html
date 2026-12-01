@@ -19,6 +19,8 @@
   <header class="topbar" data-startup-content>
     <a href="./" class="brand" translate="no" aria-label="Haven, wishlist"><span class="brand-mark" aria-hidden="true">h.</span> haven</a>
     <span class="preview-badge"><span data-icon="lock"></span> Interaktivní návrh · ukázková data</span>
+    <div class="topbar-actions">
+    <a href="./statistics" id="statistics-link" class="text-button" data-action="statistics"><span data-icon="statistics"></span> Statistiky</a>
     <div class="notifications" id="notifications" hidden>
       <button type="button" class="icon-button" id="notifications-toggle" aria-label="Upozornění"
         aria-expanded="false" aria-controls="notifications-panel"><span data-icon="bell"></span><span id="unread-count" aria-hidden="true" hidden></span></button>
@@ -27,6 +29,7 @@
           <button type="button" class="icon-button" id="notifications-close" aria-label="Zavřít upozornění"><span data-icon="close"></span></button></header>
         <div id="notifications-content"></div>
       </section>
+    </div>
     </div>
   </header>
   <main id="main" tabindex="-1">
@@ -110,6 +113,22 @@
     <div class="preview-note"><p>Ukázková data se ukládají jen do tohoto prohlížeče.</p><button type="button" class="text-button" id="reset-demo">Obnovit ukázku</button></div>
     <p class="storage-error" id="storage-error" role="alert" hidden></p>
     </div>
+    <section id="statistics" class="purchase-statistics" aria-labelledby="statistics-title" hidden>
+      <a href="./" class="detail-back text-button" data-action="statistics-back"><span data-icon="back"></span> Zpět na wishlist</a>
+      <div class="page-heading"><h1 id="statistics-title" tabindex="-1">Nákupy v číslech</h1></div>
+      <div class="statistics-controls">
+        <label class="select-control"><span>Období</span><select id="statistics-period"><option value="month">Měsíc</option><option value="year">Rok</option><option value="all">Celá historie</option></select></label>
+        <div class="statistics-calendar" id="statistics-calendar" role="group" aria-label="Výběr období">
+          <button type="button" class="icon-button" id="statistics-earlier" aria-label="Předchozí období"><span data-icon="previous"></span></button>
+          <span id="statistics-period-label"></span>
+          <button type="button" class="icon-button" id="statistics-later" aria-label="Následující období"><span data-icon="next"></span></button>
+        </div>
+        <label class="form-field statistics-search"><span>Hledat nákup</span><input id="statistics-search" type="search" maxlength="200" placeholder="Název"></label>
+        <label class="select-control"><span>Kategorie</span><select id="statistics-category"><option value="">Všechny</option></select></label>
+      </div>
+      <p class="sr-only" id="statistics-status" role="status"></p>
+      <div id="statistics-content" aria-busy="true"></div>
+    </section>
     <section id="detail" class="item-detail" aria-labelledby="detail-title" hidden>
       <div id="detail-content"></div>
       <p class="sr-only" id="detail-announcement" role="status"></p>

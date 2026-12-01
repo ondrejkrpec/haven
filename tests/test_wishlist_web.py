@@ -41,6 +41,13 @@ class WishlistWebTests(unittest.TestCase):
         for path in ("/.git/config", "/../README.md", "/%2e%2e/README.md", "/scripts/", "/private/", "/favicon.ico"):
             self.assertEqual(self.request(path)[0], 404)
 
+    def test_statistics_deep_link_loads_the_synthetic_app(self):
+        for path in ("/statistics", "/statistics/"):
+            status, _, body = self.request(path)
+            self.assertEqual(status, 200)
+            self.assertIn(b'href="/statistics"', body)
+            self.assertIn(b'src="/app.mjs"', body)
+
     def test_no_cache_no_remote_resources_no_framing_and_head(self):
         status, headers, body = self.request(method="HEAD")
         self.assertEqual(status, 200)
