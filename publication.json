@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "source_revision": "0613d936f00c8a5f50269bc131beb85e911792b5",
-  "checked_at_utc": "2026-12-01T09:14:59.262851+00:00",
+  "source_revision": "897e8528f21a1d566bf2fe7046308abd02220522",
+  "checked_at_utc": "2026-12-01T10:43:04.492677+00:00",
   "files": [
     {
       "path": "_/css/site.css",
