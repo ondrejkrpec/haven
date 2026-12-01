@@ -14,7 +14,7 @@ import time
 DATABASE = Path("/var/lib/haven-wishlist/state/wishlist.sqlite3")
 SNAPSHOT = Path("/var/lib/haven-wishlist-observability/snapshot.json")
 HOSTS = ("www.momenti.cz", "www.fabini.cz", "www.ifantazie.cz", "www.intimissimi.com", "www.alza.cz",
-         "cz.roborock.com")
+         "cz.roborock.com", "vilgain.cz")
 
 
 def utc(value):

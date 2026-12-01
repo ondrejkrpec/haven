@@ -16,7 +16,8 @@
           - haven_wishlist_deferred_hosts | default([]) is not string
           - >-
             haven_wishlist_deferred_hosts | default([]) |
-            difference(['www.momenti.cz', 'www.fabini.cz', 'www.ifantazie.cz', 'www.intimissimi.com', 'www.alza.cz', 'cz.roborock.com']) |
+            difference(['www.momenti.cz', 'www.fabini.cz', 'www.ifantazie.cz', 'www.intimissimi.com',
+                        'www.alza.cz', 'cz.roborock.com', 'vilgain.cz']) |
             length == 0
 
     - name: Inspect the separately deployed W4 domain code

@@ -13,6 +13,7 @@ IMAGE_HOSTS = {
     "www.ifantazie.cz": {"www.ifantazie.cz", "cdn.myshoptet.com"},
     "www.intimissimi.com": {"www.intimissimi.com", "static.intimissimi.com", "static.calzedonia.com"},
     "cz.roborock.com": {"cz.roborock.com", "cdn.shopify.com"},
+    "vilgain.cz": {"cdn.vilgain.com"},
 }
 MAX_IMAGE_BYTES = 512 * 1024
 MAX_IMAGE_SIDE = 4096
@@ -34,7 +35,12 @@ def image_url(shop, value):
         if (parsed.scheme != "https" or parsed.hostname not in IMAGE_HOSTS.get(shop, ())
                 or parsed.port not in (None, 443) or parsed.username is not None
                 or parsed.password is not None or parsed.fragment
-                or not re.search(r"\.(?:jpe?g|png|webp)\Z", parsed.path, re.IGNORECASE)):
+                or (shop != "vilgain.cz" and not re.search(r"\.(?:jpe?g|png|webp)\Z", parsed.path, re.IGNORECASE))):
+            return None
+        if shop == "vilgain.cz" and not (
+                re.fullmatch(r"/image/product/facebook-preview/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+                             r"(?:-[0-9]+)?(?:\.(?:jpe?g|png|webp))?", parsed.path)
+                and re.fullmatch(r"v=[0-9]{1,12}", parsed.query)):
             return None
         if shop == "www.alza.cz" and (parsed.query or not re.fullmatch(
                 r"/products/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\.(?:jpe?g|png|webp)", parsed.path, re.IGNORECASE)):

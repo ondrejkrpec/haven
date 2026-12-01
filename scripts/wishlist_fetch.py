@@ -18,7 +18,7 @@ import tempfile
 from urllib.parse import urlencode, urljoin, urlsplit
 
 from scripts import wishlist_alza_history as alza_history
-from scripts.wishlist_collection import ADAPTERS, validate_result
+from scripts.wishlist_collection import ADAPTERS, VILGAIN_ADAPTER, validate_result
 from scripts.wishlist_domain import source_host
 from scripts.wishlist_extract import MAX_BYTES, ExtractionError, extract, identity
 from scripts.wishlist_media import IMAGE_TYPES, MAX_IMAGE_BYTES, image_url, valid_image
@@ -27,7 +27,7 @@ from scripts.wishlist_protocol import MAX_FRAME, decode
 TIMEOUT = 10
 REQUIRED_EVIDENCE = {"momenti-microdata-v1": "microdata", "fabini-jsonld-v1": "jsonld",
                      "ifantazie-microdata-v1": "microdata", "alza-public-price-v1": "jsonld",
-                     "intimissimi-public-price-v1": "jsonld", "roborock-shopify-v1": "jsonld"}
+                     "intimissimi-public-price-v1": "jsonld", "roborock-shopify-v1": "jsonld", VILGAIN_ADAPTER: "jsonld"}
 
 
 class FetchError(ValueError):
@@ -247,6 +247,11 @@ def fetch(url, adapter, *, preview=False):
             return failure("unsupported_shop", status="unsupported")
         if ADAPTERS.get(host) != adapter:
             raise FetchError("destination_denied")
+        parse_vilgain = None
+        if adapter == VILGAIN_ADAPTER:
+            from scripts import wishlist_vilgain
+            wishlist_vilgain.product_path(url)
+            parse_vilgain = wishlist_vilgain.public_offer
         original = identity(url)
         current = url
         for hop in range(4):
@@ -301,6 +306,8 @@ def fetch(url, adapter, *, preview=False):
                             return failure("offer_unverified", http_status=status, retry_after=retry) | {"variants": variants}
                         raise
                     candidate = {"status": "extracted", "evidence": ["jsonld"], "offer": offer}
+                elif parse_vilgain is not None:
+                    candidate = parse_vilgain(html, url)
                 else:
                     candidate = extract(html, url, resolve_fabini_variant=preview and adapter == "fabini-jsonld-v1")
                 required = REQUIRED_EVIDENCE[adapter]
