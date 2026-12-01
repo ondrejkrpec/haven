@@ -393,7 +393,9 @@ function showRoute() {
   watchError = '';
   watchRequest = null;
   detailError = null;
-  $('#detail-content').replaceChildren();
+  const detailContent = $('#detail-content');
+  detailContent.replaceChildren();
+  rendered.delete(detailContent);
   setText($('#detail-announcement'), '');
   if (!live && !entryById(id)) detailError = 'Položka není v ukázce k dispozici.';
   renderDetail();
