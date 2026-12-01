@@ -167,7 +167,10 @@ test('production adapter requests aggregate statistics without loading entry det
   globalThis.fetch=async(url,options)=>{
     calls.push({url:String(url),options});
     return {status:200,json:async()=>String(url).endsWith('bootstrap')?{code:'ok',csrf:'a'.repeat(64)}
-      :{code:'ok',data:{total:{count:2,spending:'1000',savings:null},categories:[{category:'home',count:2}]}}};
+      :{code:'ok',data:{total:{count:2,spending:'1000',savings:null},categories:[{category:'home',count:2}],
+        ...(Object.hasOwn(JSON.parse(options.body).arguments, 'purchase_cursor') && {
+          purchases:[{category:'home',quantity:2,spending:'1000',savings:'-10'}], purchase_cursor:'2026-01-01:1',
+        })}}};
   };
   try {
     const api=await import('../web/wishlist/api.mjs');
@@ -176,5 +179,11 @@ test('production adapter requests aggregate statistics without loading entry det
     assert.equal(calls.length,2);
     const request=JSON.parse(calls[1].options.body);
     assert.equal(request.operation,'web.statistics');assert.equal(request.arguments.filters.category,'home');
+    assert.equal(Object.hasOwn(request.arguments, 'purchase_cursor'), false);
+    const page=await api.statistics({period:'all',date:'2026-01-01',filters:{...filters,state:'history'},purchaseCursor:null});
+    assert.equal(calls.length,3);
+    assert.equal(JSON.parse(calls[2].options.body).arguments.purchase_cursor,null);
+    assert.deepEqual(page.purchases,[{category:'Domácnost',quantity:2,spending:'1000',savings:'-10'}]);
+    assert.equal(page.purchase_cursor,'2026-01-01:1');
   } finally {globalThis.fetch=originalFetch;globalThis.location=originalLocation;}
 });

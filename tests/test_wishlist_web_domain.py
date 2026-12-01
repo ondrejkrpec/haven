@@ -482,6 +482,37 @@ class WebDomainTests(unittest.TestCase):
         self.assertEqual(self.summary(filters={"mode": "once"})["total"]["count"], 0)
         self.assertEqual(self.summary(filters={"shop": "other.example.com"})["total"]["count"], 0)
 
+    def test_purchase_statistics_pages_match_the_totals_and_keep_removed_history(self):
+        entry = self.add("recurring")
+        self.change("update", entry, patch={"label": "Česká pánev"})
+        self.observe()
+        for date, price, quantity in (("2026-11-18", "800", 2), ("2026-11-17", "1000", 1),
+                                      ("2026-11-18", "1200", 1), ("2026-11-18", "100", 1)):
+            self.change("purchase", self.get(entry), unit_price=price, quantity=quantity, purchase_date=date)
+        db = self.domain.store.db
+        db.execute("UPDATE purchases SET unit_price=NULL WHERE sequence=2")
+        self.change("void_purchase", self.get(entry), purchase_id=4)
+        self.change("update", self.get(entry), patch={"category": "gifts"})
+        self.change("remove", self.get(entry))
+        filters = {"state": "history", "category": "home", "search": "ČESKÁ"}
+        with patch("scripts.wishlist_web_domain.STATISTICS_PAGE_SIZE", 2):
+            first = self.summary(filters=filters, purchase_cursor=None)
+            last = self.summary(filters=filters, purchase_cursor=first["purchase_cursor"])
+        self.assertEqual([row["id"] for row in first["purchases"]], ["3", "1"])
+        self.assertEqual([row["id"] for row in last["purchases"]], ["2"])
+        self.assertIsNone(last["purchase_cursor"])
+        self.assertEqual(last["total"], first["total"])
+        self.assertEqual(first["total"], {"count": 3, "spending": "280000", "savings": "20000",
+                                          "unknown_price": 1, "unknown_reference": 0})
+        self.assertEqual(first["purchases"][1], {"id": "1", "entry_id": entry["entry_id"], "label": "Česká pánev",
+                                                  "date": "2026-11-18", "category": "home", "quantity": 2,
+                                                  "unit_price": 80000, "reference": 100000,
+                                                  "spending": "160000", "savings": "40000"})
+        self.assertEqual(first["purchases"][0]["savings"], "-20000")
+        self.assertIsNone(last["purchases"][0]["spending"])
+        self.assertIsNone(last["purchases"][0]["savings"])
+        self.assertNotIn("purchases", self.summary(filters=filters))
+
     def test_unknown_price_reference_zero_and_net_overpayment_are_distinct(self):
         entry = self.add("recurring")
         for _ in range(3):
@@ -529,7 +560,9 @@ class WebDomainTests(unittest.TestCase):
     def test_statistics_reject_untrusted_filters_are_read_only_and_refuse_partial_totals(self):
         for args in ({"owner_id": "100002"}, {"filters": {"owner_id": "100002"}}, {"filters": []},
                      {"filters": {"state": "paused"}}, {"filters": {"search": "x" * 201}},
-                     {"period": "quarter"}, {"date": "2026-02-30"}, {"date": "2027-01-01"}):
+                     {"period": "quarter"}, {"date": "2026-02-30"}, {"date": "2027-01-01"},
+                     {"purchase_cursor": "2026-02-30:2"}, {"purchase_cursor": "2026-11-18:9223372036854775808"},
+                     {"purchase_cursor": {}}, {"purchase_cursor": 2}):
             self.assertEqual(self.call("statistics", args)["code"], "invalid_request")
         entry = self.add("recurring")
         self.change("purchase", entry, unit_price="100")

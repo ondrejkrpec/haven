@@ -138,6 +138,7 @@ class Application:
                 body = body.replace(b'href="./styles.css"', b'href="/wishlist/styles.css"')
                 body = body.replace(b'src="./app.mjs"', b'src="/wishlist/app.mjs"')
                 body = body.replace(b'href="./"', b'href="/wishlist/"')
+                body = body.replace(b'href="./statistics"', b'href="/wishlist/statistics"')
                 if "/general-sans.woff2" in self.assets:
                     font = b'<link rel="preload" href="/wishlist/general-sans.woff2" as="font" type="font/woff2" crossorigin>\n  '
                     body = body.replace(b'<link rel="stylesheet"', font + b'<link rel="stylesheet"', 1)
@@ -222,7 +223,7 @@ class Application:
             extra.append(("Location", PREFIX))
             return respond("308 Permanent Redirect", b"")
         asset = self.assets.get(path)
-        if re.fullmatch(r"/items/wi_[a-f0-9]{32}/?", path):
+        if path in ("/statistics", "/statistics/") or re.fullmatch(r"/items/wi_[a-f0-9]{32}/?", path):
             asset = self.assets["/"]
         if method in ("GET", "HEAD") and asset is not None:
             body, mime = asset
