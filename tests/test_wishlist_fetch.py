@@ -4,6 +4,7 @@ import asyncio
 from contextlib import contextmanager
 from datetime import UTC, datetime
 import hashlib
+from html import escape
 import io
 import json
 import os
@@ -19,6 +20,34 @@ from tests.test_wishlist_extract import page, product
 
 URL = "https://www.fabini.cz/products/synthetic?variant=two"
 ADAPTER = "fabini-jsonld-v1"
+VILGAIN = "https://vilgain.cz/synthetic"
+VILGAIN_VARIANT = VILGAIN + "/small-10001"
+
+
+def vilgain_page(*, offers=None, price="249,90 Kč", selected="/synthetic/small-10001",
+                 watch=False, dropdown=False, picture=None):
+    if offers is None:
+        offers = [product(url=VILGAIN_VARIANT)["offers"],
+                  product(url=VILGAIN + "/large-10002", price="399")["offers"]]
+    offers = [{"itemCondition": "https://schema.org/NewCondition", **offer} for offer in offers]
+    record = product() | {"url": VILGAIN, "offers": {"@type": "AggregateOffer", "offers": offers}}
+    data = escape(json.dumps({"history": {"redirect": None, "url": selected}}), quote=True)
+    price_html = f'<span class="c-variant-picker-item__price--main">{price}</span>' if price else ""
+    control = "watchdog__button" if watch else "buycontrol-cart"
+    if dropdown:
+        picker = f'''<div hidden id="chooseVariant-variant-template-10001">{price_html}</div>
+          <select data-variant-select-parent="group" data-input-sync-init>
+            <option value="10001" selected data-custom-properties="{data}">Small</option></select>'''
+    else:
+        picker = f'''<label><input type="radio" value="10001" data-variant-select-parent="group"
+          checked data-input-sync-init data-custom-properties="{data}">
+          <s>799 Kč</s>{price_html}</label>'''
+    metadata = (f'<meta property="og:title" content="Synthetic small">'
+                f'<meta property="og:image" content="{picture}">') if picture else ""
+    return (page(record) + f'''<link rel="canonical" href="{VILGAIN}">{metadata}
+      <div id="snippet--chooseVariant">{picker}</div>
+      <div id="snippet-chooseVariant-buyVariant-10001">
+        <button class="{control}">Action: Synthetic small</button></div>''').encode()
 
 
 def shoptet_page(url):
@@ -186,6 +215,36 @@ class FetchTests(unittest.TestCase):
         for changed in (record | {"sku": "UNCONFIRMED"}, record | {"offers": [first, second | {"sku": "SYNTHETIC-BASE"}]}):
             with self.responses((200, {"Content-Type": "text/html"}, page(changed).encode())):
                 self.assertEqual(fetch.fetch(url, "roborock-shopify-v1")["reason"], "offer_unverified")
+
+    def test_vilgain_preview_and_collection_agree_on_exact_variant(self):
+        picture = "https://cdn.vilgain.com/image/product/facebook-preview/00000000-0000-0000-0000-000000000001?v=100"
+        adapter = fetch.VILGAIN_ADAPTER
+        with self.responses((200, {"Content-Type": "text/html"}, vilgain_page())):
+            result = fetch.fetch(VILGAIN, adapter, preview=True)
+            self.assertEqual(result["variant_url"], VILGAIN_VARIANT)
+            self.assertEqual((result["offer"]["sku"], result["offer"]["price"]), ("10001", "249.90"))
+        with self.responses((200, {"Content-Type": "text/html"}, vilgain_page(dropdown=True, picture=picture))):
+            result = fetch.fetch(VILGAIN_VARIANT, adapter)
+            self.assertEqual(result["offer"]["availability"], "in_stock")
+            self.assertEqual(result["image_url"], picture)
+            self.assertNotIn("variant_url", result)
+
+    def test_vilgain_stock_without_a_price_and_rejects_conflicting_evidence(self):
+        adapter = fetch.VILGAIN_ADAPTER
+        other = product(url=VILGAIN + "/large-10002")["offers"]
+        with self.responses((200, {"Content-Type": "text/html"}, vilgain_page(offers=[other], watch=True, price=""))):
+            result = fetch.fetch(VILGAIN_VARIANT, adapter)
+            self.assertEqual(result["reason"], "source_out_of_stock")
+            self.assertIsNone(result["offer"]["price"])
+        conditional = product(url=VILGAIN_VARIANT)["offers"] | {"eligibleQuantity": {"minValue": 2}}
+        for html in (vilgain_page(offers=[other]), vilgain_page(price="99 Kč"), vilgain_page(watch=True),
+                     vilgain_page(offers=[conditional]), vilgain_page(selected="/synthetic/large-10002")):
+            with self.responses((200, {"Content-Type": "text/html"}, html)):
+                self.assertEqual(fetch.fetch(VILGAIN_VARIANT, adapter)["reason"], "offer_unverified")
+        for url in ("https://vilgain.cz/", VILGAIN_VARIANT + "?do=add"):
+            with self.responses() as (_, connect):
+                self.assertEqual(fetch.fetch(url, adapter)["reason"], "offer_unverified")
+                connect.assert_not_called()
 
     def test_structured_variant_extraction_is_not_a_verified_discount(self):
         html = page([product(url=URL.replace("two", "one"), price="1"), product(url=URL)]).encode()
