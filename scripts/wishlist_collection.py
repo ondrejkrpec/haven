@@ -241,6 +241,8 @@ class Collection:
                     stamp(now + timedelta(seconds=max(DAY, result["retry_after"]))), row["offer_id"]))
         if result["status"] == "ok" and self.domain.web_enabled and self.domain.store.price_watch:
             price_watch.observe(db, offer, result["offer"], now)
+            if self.domain.store.restock_watch:
+                price_watch.observe_restock(db, offer, result["offer"], now)
         if result["http_status"] == 429 or result["retry_after"]:
             retry_at = stamp(now + timedelta(seconds=max(DAY, result["retry_after"])))
             db.execute("""INSERT INTO collection_hosts VALUES (?, ?) ON CONFLICT(shop_host)

@@ -69,7 +69,7 @@ export function toUI(entry) {
     collection:entry.collection_status,collectionReason:entry.collection_reason,nextCollectionAt:entry.next_collection_at,
     image:entry.image,lastAttemptAt:entry.last_attempt_at,stats90:entry.stats90,stockChange:entry.stock_change,
     offers:entry.offers || [],lowestOfferId:entry.lowest_offer_id,
-    priceWatchTarget:entry.price_watch_target_cents,
+    priceWatchTarget:entry.price_watch_target_cents,restockWatchEnabled:entry.restock_watch_enabled,
     observations:latest?[latest]:[],purchases:[]};
 }
 export async function list() {

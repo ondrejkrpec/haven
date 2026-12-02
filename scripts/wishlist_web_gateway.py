@@ -35,7 +35,7 @@ FONTS = {
 }
 OPERATIONS = {"web." + value for value in ("list", "get", "history", "purchases", "statistics", "add", "update", "purchase",
                                         "correct_purchase", "void_purchase", "remove", "restore", "unmute", "refresh",
-                                        "add_offer", "remove_offer", "set_price_watch", "notifications",
+                                        "add_offer", "remove_offer", "set_price_watch", "set_restock_watch", "notifications",
                                         "read_notification")}
 
 

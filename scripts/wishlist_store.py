@@ -8,6 +8,7 @@ import sqlite3
 
 MULTI_OFFER_SCHEMA = 10
 PRICE_WATCH_SCHEMA = 11
+RESTOCK_WATCH_SCHEMA = 12
 
 # Execute statements individually: executescript can commit an open transaction.
 MIGRATIONS = ((
@@ -179,6 +180,31 @@ MIGRATIONS = ((
     "CREATE INDEX price_alerts_owner ON price_alerts (owner_id, id DESC)",
     "CREATE INDEX price_alerts_unread ON price_alerts (owner_id) WHERE read_at IS NULL",
     "CREATE INDEX price_alerts_telegram ON price_alerts (owner_id, telegram_state, id)",
+), (
+    """CREATE TABLE restock_watches (
+        entry_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL,
+        FOREIGN KEY (entry_id, owner_id) REFERENCES entries (entry_id, owner_id))""",
+    """CREATE TABLE restock_waiting (
+        offer_id TEXT PRIMARY KEY REFERENCES offers (offer_id))""",
+    """CREATE TABLE price_alerts_v12 (
+        id INTEGER PRIMARY KEY, entry_id TEXT NOT NULL, owner_id TEXT NOT NULL,
+        observed_at TEXT NOT NULL, label TEXT NOT NULL, shop TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'price', price_cents INTEGER, target_cents INTEGER, read_at TEXT,
+        telegram_state TEXT NOT NULL DEFAULT 'pending' CHECK (telegram_state IN
+            ('pending','sending','sent','failed','uncertain')),
+        telegram_after TEXT NOT NULL, telegram_attempt TEXT,
+        CHECK ((kind='price' AND price_cents IS NOT NULL AND target_cents IS NOT NULL)
+            OR (kind='restock' AND price_cents IS NULL AND target_cents IS NULL)),
+        FOREIGN KEY (entry_id, owner_id) REFERENCES entries (entry_id, owner_id))""",
+    """INSERT INTO price_alerts_v12 (id,entry_id,owner_id,observed_at,label,shop,price_cents,target_cents,
+        read_at,telegram_state,telegram_after,telegram_attempt)
+        SELECT id,entry_id,owner_id,observed_at,label,shop,price_cents,target_cents,
+        read_at,telegram_state,telegram_after,telegram_attempt FROM price_alerts""",
+    "DROP TABLE price_alerts",
+    "ALTER TABLE price_alerts_v12 RENAME TO price_alerts",
+    "CREATE INDEX price_alerts_owner ON price_alerts (owner_id, id DESC)",
+    "CREATE INDEX price_alerts_unread ON price_alerts (owner_id) WHERE read_at IS NULL",
+    "CREATE INDEX price_alerts_telegram ON price_alerts (owner_id, telegram_state, id)",
 ))
 
 
@@ -190,6 +216,7 @@ class Store:
         try:
             self.multiple_offers = len(MIGRATIONS) >= MULTI_OFFER_SCHEMA
             self.price_watch = len(MIGRATIONS) >= PRICE_WATCH_SCHEMA
+            self.restock_watch = len(MIGRATIONS) >= RESTOCK_WATCH_SCHEMA
             initial_version = self.db.execute("PRAGMA user_version").fetchone()[0]
             rebuild = self.multiple_offers and initial_version < MULTI_OFFER_SCHEMA
             # Rebuild the parent table without deleting or rebinding its dependent rows.

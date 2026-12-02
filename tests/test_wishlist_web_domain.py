@@ -125,6 +125,102 @@ class WebDomainTests(unittest.TestCase):
         self.assertEqual(self.get(entry)["price_watch_target_cents"], 85000)
         self.assertEqual(self.call("notifications", {})["data"]["unread"], 1)
 
+    def test_restock_watch_uses_verified_transitions_and_shared_delivery(self):
+        entry = self.add()
+        self.observe(None, availability="out_of_stock")
+        entry = self.get(entry)
+        self.assertIs(entry["restock_watch_enabled"], False)
+        self.assertEqual(self.change("set_restock_watch", entry, enabled=1)["code"], "invalid_request")
+        self.assertTrue(self.change("set_restock_watch", entry, enabled=True)["committed"])
+        self.assertEqual(self.change("set_restock_watch", entry, enabled=False)["code"], "conflict")
+        entry = self.get(entry)
+        self.assertIs(entry["restock_watch_enabled"], True)
+        self.assertFalse(self.change("set_restock_watch", entry, enabled=True)["committed"])
+        self.assertIsNone(self.get(entry)["price_watch_target_cents"])
+
+        for kwargs in ({"failed": True}, {"availability": "backorder"}, {"availability": "preorder"}):
+            self.now += timedelta(days=1)
+            self.observe(**kwargs)
+            self.assertEqual(self.call("notifications", {})["data"]["alerts"], [])
+        self.domain.close()
+        self.domain = Wishlist(self.path, bot_id=BOT, owner_id=OWNER, web_enabled=True, clock=lambda: self.now)
+        self.application = WebApplication(self.domain)
+
+        self.now += timedelta(days=1)
+        self.observe(availability="limited")
+        self.now += timedelta(days=1)
+        self.observe()
+        inbox = self.call("notifications", {})["data"]
+        self.assertEqual(inbox["unread"], 1)
+        alert, = inbox["alerts"]
+        self.assertEqual((alert["kind"], alert["shop"], alert["price_cents"], alert["target_cents"]),
+                         ("restock", "www.momenti.cz", None, None))
+
+        sent = []
+        def telegram(_token, method, **kwargs):
+            self.assertEqual(method, "sendMessage")
+            sent.append(kwargs["text"])
+            return {"message_id": 1, "chat": {"id": int(OWNER)}}
+
+        def connect(message):
+            return telegram_request(self.domain, message)
+
+        self.assertTrue(deliver_once(connect, BOT + ":synthetic", "https://haven.example", call=telegram))
+        self.assertFalse(deliver_once(connect, BOT + ":synthetic", "https://haven.example", call=telegram))
+        self.assertEqual(sent, ["Znovu skladem\nSynthetic product\nwww.momenti.cz\n"
+                                "https://haven.example/wishlist/items/" + entry["entry_id"]])
+        self.call("read_notification", {"id": alert["id"]})
+        self.assertEqual(self.call("notifications", {})["data"]["unread"], 0)
+
+        self.now += timedelta(days=1)
+        self.observe(None, availability="out_of_stock")
+        self.now += timedelta(days=1)
+        self.observe()
+        self.assertEqual(len(self.call("notifications", {})["data"]["alerts"]), 2)
+        self.now += timedelta(days=1)
+        self.observe(None, availability="out_of_stock")
+        self.assertTrue(self.change("set_restock_watch", self.get(entry), enabled=False)["committed"])
+        self.now += timedelta(days=1)
+        self.observe()
+        self.assertEqual(len(self.call("notifications", {})["data"]["alerts"]), 2)
+
+    def test_restock_waits_for_the_same_enabled_offer(self):
+        entry = self.add()
+        self.change("set_restock_watch", entry, enabled=True)
+        self.observe(None, availability="out_of_stock")
+        url = "https://www.fabini.cz/products/synthetic"
+        result = self.change("add_offer", self.get(entry), url=url, same_variant=True)
+        offer_id = result["data"]["offer_id"]
+        self.now += timedelta(seconds=1)
+        self.observe()
+        self.assertEqual(self.call("notifications", {})["data"]["alerts"], [])
+        self.now += timedelta(days=1)
+        self.observe(None, availability="out_of_stock")
+        self.observe(None, availability="out_of_stock")
+        self.assertTrue(self.change("remove_offer", self.get(entry), offer_id=offer_id)["committed"])
+        self.now += timedelta(seconds=1)
+        self.assertTrue(self.change("add_offer", self.get(entry), url=url, same_variant=True)["committed"])
+        self.observe()
+        self.assertEqual(self.call("notifications", {})["data"]["alerts"], [])
+        self.now += timedelta(days=1)
+        self.observe()
+        alert, = self.call("notifications", {})["data"]["alerts"]
+        self.assertEqual((alert["kind"], alert["shop"]), ("restock", "www.momenti.cz"))
+
+    def test_restock_watch_respects_recurring_purchase_mute(self):
+        entry = self.add(mode="recurring")
+        self.change("set_restock_watch", entry, enabled=True)
+        self.observe(None, availability="out_of_stock")
+        self.change("purchase", self.get(entry), unit_price="800")
+        self.now += timedelta(days=1)
+        self.observe()
+        self.assertEqual(self.call("notifications", {})["data"]["alerts"], [])
+        self.change("unmute", self.get(entry))
+        self.now += timedelta(days=1)
+        self.observe()
+        alert, = self.call("notifications", {})["data"]["alerts"]
+        self.assertEqual(alert["kind"], "restock")
+
     def test_telegram_delivers_one_alert_and_does_not_retry_uncertain_sends(self):
         entry = self.add()
         self.change("set_price_watch", entry, target_cents=90000)
@@ -748,6 +844,36 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM price_alerts").fetchone()[0], 0)
             finally:
                 domain.close()
+
+    def test_schema_eleven_preserves_price_watch_and_outbox_state(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "state"
+            settings = {"bot_id": BOT, "owner_id": OWNER, "web_enabled": True}
+            with patch("scripts.wishlist_store.MIGRATIONS", MIGRATIONS[:11]):
+                original = Wishlist(path, **settings)
+                try:
+                    result = WebApplication(original).handle({"protocol_version": 1, "operation": "web.add",
+                        "request_id": uuid4().hex, "arguments": {"url": "https://www.momenti.cz/synthetic/"}})
+                    entry_id = result["data"]["entry"]["entry_id"]
+                    db = original.store.db
+                    db.execute("INSERT INTO price_watches VALUES (?,?,90000,0)", (entry_id, OWNER))
+                    db.execute("""INSERT INTO price_alerts VALUES
+                        (41,?,?, '2026-11-18T12:00:00Z','Synthetic','www.momenti.cz',85000,90000,
+                        '2026-11-18T12:00:01Z','sending','2026-11-18T12:01:00Z',?)""",
+                               (entry_id, OWNER, "b" * 32))
+                    alert = dict(db.execute("SELECT * FROM price_alerts").fetchone())
+                finally:
+                    original.close()
+            current = Wishlist(path, **settings)
+            try:
+                db = current.store.db
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], len(MIGRATIONS))
+                self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+                self.assertEqual(dict(db.execute("SELECT * FROM price_alerts").fetchone()), alert | {"kind": "price"})
+                self.assertEqual(tuple(db.execute("SELECT target_cents,armed FROM price_watches").fetchone()), (90000, 0))
+                self.assertEqual(db.execute("SELECT count(*) FROM restock_watches").fetchone()[0], 0)
+            finally:
+                current.close()
 
     def test_web_upgrade_resume_intent_keeps_timer_and_writers_after_restart(self):
         with tempfile.TemporaryDirectory() as temporary:
