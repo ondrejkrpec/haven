@@ -12,6 +12,7 @@ from scripts.wishlist_domain import instant, stamp
 MAX_CENTS = 9999999999
 PAGE_SIZE = 20
 UNAVAILABLE_STOCK = ("out_of_stock", "discontinued")
+AVAILABLE_STOCK = ("in_stock", "limited")
 ALERT_FIELDS = "id,entry_id,observed_at,label,shop,price_cents,target_cents"
 
 
@@ -98,17 +99,63 @@ def observe(db, shop, candidate, now):
     db.execute("UPDATE price_watches SET armed=0 WHERE owner_id=? AND entry_id=?", (owner, entry_id))
 
 
+def restock_enabled(db, owner, entry_id):
+    return db.execute("SELECT 1 FROM restock_watches WHERE owner_id=? AND entry_id=?",
+                      (owner, entry_id)).fetchone() is not None
+
+
+def set_restock(db, owner, entry_id, enabled, now):
+    if type(enabled) is not bool:
+        raise ValueError("restock_watch_enabled")
+    if enabled == restock_enabled(db, owner, entry_id):
+        return False
+    if enabled:
+        db.execute("INSERT INTO restock_watches (owner_id,entry_id) VALUES (?,?)", (owner, entry_id))
+        db.executemany("INSERT INTO restock_waiting (offer_id) VALUES (?)",
+                       ((offer["id"],) for offer, _ in offers(db, owner, entry_id, True, now)
+                        if offer["availability"] in UNAVAILABLE_STOCK))
+    else:
+        db.execute("""DELETE FROM restock_waiting WHERE offer_id IN
+            (SELECT offer_id FROM offers WHERE owner_id=? AND entry_id=?)""", (owner, entry_id))
+        db.execute("DELETE FROM restock_watches WHERE owner_id=? AND entry_id=?", (owner, entry_id))
+    return True
+
+
+def observe_restock(db, shop, candidate, now):
+    owner, entry_id, offer_id = shop["owner_id"], shop["entry_id"], shop["offer_id"]
+    stock = candidate["availability"]
+    if stock not in AVAILABLE_STOCK and stock not in UNAVAILABLE_STOCK:
+        return
+    watch = db.execute("""SELECT e.label,e.notifications_muted_until
+        FROM restock_watches w JOIN entries e ON e.entry_id=w.entry_id AND e.owner_id=w.owner_id
+        WHERE w.entry_id=? AND w.owner_id=?""", (entry_id, owner)).fetchone()
+    if watch is None:
+        return
+    if stock in UNAVAILABLE_STOCK:
+        db.execute("INSERT INTO restock_waiting (offer_id) VALUES (?) ON CONFLICT DO NOTHING", (offer_id,))
+        return
+    muted = watch["notifications_muted_until"]
+    if muted and instant(muted) > now:
+        return
+    if db.execute("DELETE FROM restock_waiting WHERE offer_id=?", (offer_id,)).rowcount:
+        at = stamp(now)
+        db.execute("""INSERT INTO price_alerts (owner_id,entry_id,observed_at,label,shop,kind,telegram_after)
+            VALUES (?,?,?,?,?,'restock',?)""", (owner, entry_id, at, watch["label"] or candidate["name"],
+                                               shop["shop_host"], at))
+
+
 def notification_id(value):
     if type(value) is not int or not 0 < value <= 2**53 - 1:
         raise ValueError("notification_id")
     return value
 
 
-def inbox(db, owner, args):
+def inbox(db, owner, args, *, restock_watch):
     if set(args) - {"before"}:
         raise ValueError("notifications_arguments")
     before = notification_id(args["before"]) if "before" in args else 2**63 - 1
-    rows = db.execute(f"""SELECT {ALERT_FIELDS}, read_at FROM price_alerts
+    fields = ALERT_FIELDS + (",kind" if restock_watch else "")
+    rows = db.execute(f"""SELECT {fields}, read_at FROM price_alerts
         WHERE owner_id=? AND id<? ORDER BY id DESC LIMIT ?""", (owner, before, PAGE_SIZE + 1)).fetchall()
     unread = db.execute("SELECT COUNT(*) FROM price_alerts WHERE owner_id=? AND read_at IS NULL", (owner,)).fetchone()[0]
     return {"alerts": [dict(row) for row in rows[:PAGE_SIZE]], "unread": unread,
@@ -141,7 +188,8 @@ def telegram_request(domain, request):
                     WHERE owner_id=? AND telegram_state='sending' AND telegram_after<=?""", (owner, at))
                 if db.execute("SELECT 1 FROM price_alerts WHERE owner_id=? AND telegram_state='sending'", (owner,)).fetchone():
                     return {**response, "code": "empty"}
-                row = db.execute(f"""SELECT {ALERT_FIELDS},telegram_after FROM price_alerts
+                fields = ALERT_FIELDS + (",kind" if domain.store.restock_watch else "")
+                row = db.execute(f"""SELECT {fields},telegram_after FROM price_alerts
                     WHERE owner_id=? AND telegram_state='pending' ORDER BY id LIMIT 1""", (owner,)).fetchone()
                 if row is None or row["telegram_after"] > at:
                     return {**response, "code": "empty"}

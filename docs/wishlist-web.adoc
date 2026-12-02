@@ -63,6 +63,12 @@ The first verified price strictly below the limit creates a durable alert. Open 
 
 The delivery and retry rules are in link:adr/0020-wishlist-price-watch.adoc[ADR 0020]. If Telegram cannot confirm delivery, the in-app alert remains available. The production adapter and local tests use the same database contract; the standalone demo does not create alerts.
 
+=== Watch for a restock
+
+In an active item's detail, open *Hlídat položku* and enable *Návrat na sklad*. The setting is independent of the price limit and applies to the original and attached offers. The first verified in-stock or limited-stock result after verified unavailability at the same shop adds one alert to the bell and queues a message from Nora. A new verified unavailable period can start another cycle. The first result for a new offer, unknown stock, backorders and failed checks do not count as a restock. When enabling the watch, a last verified unavailable status can start the first cycle.
+
+A recurring purchase's mute applies to both watches. Restock notifications contain the shop and a link to the item. Schema 12 preserves existing thresholds, alert IDs, unread flags and delivery state. Older application code requires a matching pre-upgrade backup. See link:adr/0020-wishlist-price-watch.adoc[ADR 0020] for the shared delivery rules.
+
 === Prepare and install
 
 Build an independent dependency artifact; do not replace the JSON Schema or native Hermes environments:

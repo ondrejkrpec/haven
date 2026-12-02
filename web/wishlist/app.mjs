@@ -98,7 +98,7 @@ let editorInitialValues;
 let previewTimer, previewRequest, suggestedName = '', suggestedCategory = '';
 const pendingActions = new Map(), refreshing = new Set();
 let toastReturn, highlightedId, highlightTimer;
-let watchDraft = null, watchView = null, watchError = '', watchRequest = null, watchBusy = null;
+let watchDraft = null, watchView = null, watchErrors = {}, watchRequests = {}, watchBusy = null;
 let inbox = null, inboxFailed = false, inboxGeneration = 0;
 let onStatistics = false, statisticsRequest, statisticsTimer;
 let statisticsDate, statisticsCursors;
@@ -390,8 +390,8 @@ function showRoute() {
   }
   range = 90;
   watchDraft = null;
-  watchError = '';
-  watchRequest = null;
+  watchErrors = {};
+  watchRequests = {};
   detailError = null;
   const detailContent = $('#detail-content');
   detailContent.replaceChildren();
@@ -723,31 +723,48 @@ function renderPriceWatch(entry, now) {
   const current = entry.offers.reduce((best, offer) => offer.current_price_cents == null ? best :
     Math.min(best, offer.current_price_cents), Infinity);
   const history = priceHistory(entry.priceHistories || [entry.observations], now, 90);
-  const saved = entry.priceWatchTarget, busy = watchBusy === entry.id;
+  const saved = entry.priceWatchTarget, busy = watchBusy != null;
+  const saving = watchBusy === 'price', error = watchErrors.price || '';
   const suggested = Number.isFinite(current) && current > 1 ? Math.max(1, Math.floor(current * .93 / 100) * 100) : null;
   const text = watchDraft ?? watchInputValue(saved ?? suggested);
   const min = Number.isFinite(current) ? Math.max(1, Math.floor(Math.min(current * .7, history.minimum ?? current) / 100) * 100) : null;
   watchView = {current:Number.isFinite(current) ? current : null, history, min};
   const slider = min != null && min < current ? sliderPosition(watchPrice(text) ?? suggested ?? min, min, current) : null;
-  return `<section class="price-watch" aria-labelledby="price-watch-title">
+  return `<div class="price-watch"><section aria-labelledby="price-watch-title">
     <h3 id="price-watch-title" tabindex="-1">Hlídat cenu</h3>
     <div class="watch-current"><span>Nejnižší ověřená cena</span><strong>${watchView.current == null ? 'Zatím neověřena' : money(current)}</strong></div>
     <form id="price-watch-form" novalidate>
       <label for="watch-price">Upozorni mě při ceně pod<span class="sr-only"> (v korunách)</span></label>
       <div class="watch-input"><input id="watch-price" inputmode="decimal" maxlength="16" required
-        aria-describedby="watch-message watch-error" aria-invalid="${Boolean(watchError)}" value="${escape(text)}" ${busy ? 'disabled' : ''}><span aria-hidden="true">Kč</span></div>
+        aria-describedby="watch-message watch-error" aria-invalid="${Boolean(error)}" value="${escape(text)}" ${busy ? 'disabled' : ''}><span aria-hidden="true">Kč</span></div>
       ${slider != null ? `<input id="watch-range" type="range" min="0" max="100" step="1"
         value="${slider}" aria-label="Nastavit cenový limit posuvníkem" aria-valuetext="${money(sliderPrice(slider, min, current))}" ${busy ? 'disabled' : ''}>
         <div class="watch-range-labels" aria-hidden="true"><span>${money(min)}</span><span>${money(current)}</span></div>` : ''}
       <p class="watch-message" id="watch-message">${escape(watchMessage(text, watchView))}</p>
-      <p class="watch-error" id="watch-error" role="alert" ${watchError ? '' : 'hidden'}>${escape(watchError)}</p>
+      <p class="watch-error" id="watch-error" role="alert" ${error ? '' : 'hidden'}>${escape(error)}</p>
       <div class="watch-actions"><button id="watch-save" type="submit" class="button primary" ${busy ? 'disabled' : ''}>
-        ${icon('bell')} ${busy ? 'Ukládám…' : saved != null ? 'Uložit limit' : 'Zapnout hlídání'}</button>
+        ${icon('bell')} ${saving ? 'Ukládám…' : saved != null ? 'Uložit limit' : 'Zapnout hlídání'}</button>
         ${saved != null ? `<button type="button" id="watch-stop" class="text-button" ${busy ? 'disabled' : ''}>Vypnout</button>` : ''}</div>
     </form>
     <p class="watch-delivery">${saved == null ? 'Upozornění v Havenu a od Nory na Telegramu.' :
       `<strong>Hlídání zapnuté pod ${money(saved)}.</strong> V Havenu a na Telegramu.`}</p>
-  </section>`;
+  </section>${renderRestockWatch(entry)}</div>`;
+}
+
+function renderRestockWatch(entry) {
+  const enabled = entry.restockWatchEnabled;
+  if (enabled === undefined) return '';
+  const error = watchErrors.restock || '';
+  return `<form id="restock-watch-form" aria-labelledby="restock-watch-title">
+    <h3 id="restock-watch-title">Návrat na sklad</h3>
+    <p class="watch-delivery" id="restock-watch-message">${enabled
+      ? '<strong>Hlídání zapnuté.</strong> Upozornění přijde do Havenu a na Telegram.'
+      : 'Upozorní tě, až bude některá sledovaná nabídka znovu skladem.'}</p>
+    <p class="watch-error" role="alert" ${error ? '' : 'hidden'}>${escape(error)}</p>
+    <button class="button secondary" id="restock-watch-save" type="submit" aria-describedby="restock-watch-message"
+      aria-disabled="${watchBusy != null}">${watchBusy === 'restock' ? 'Ukládám…' :
+        enabled ? 'Vypnout hlídání skladu' : 'Zapnout hlídání skladu'}</button>
+  </form>`;
 }
 
 function watchInput(event) {
@@ -756,7 +773,7 @@ function watchInput(event) {
   const {min, current} = watchView;
   if (event.target === slider) field.value = watchInputValue(sliderPrice(Number(slider.value), min, current));
   watchDraft = field.value;
-  watchError = '';
+  watchErrors.price = '';
   field.setAttribute('aria-invalid', 'false');
   $('#watch-error').hidden = true;
   if (slider) {
@@ -767,48 +784,62 @@ function watchInput(event) {
   setText($('#watch-message'), watchMessage(watchDraft, watchView));
 }
 
-async function savePriceWatch(disable = false) {
-  const entry = entryById(selected), field = $('#watch-price');
-  if (!entry || !field || watchBusy) return;
+function savePriceWatch(disable = false) {
+  const field = $('#watch-price');
+  if (!field || watchBusy) return;
   const target = disable ? null : watchPrice(field.value);
   if (!disable && target == null) {
-    watchError = 'Zadej kladnou cenu v Kč, nejvýše na dvě desetinná místa.';
+    watchErrors.price = 'Zadej kladnou cenu v Kč, nejvýše na dvě desetinná místa.';
     field.setAttribute('aria-invalid', 'true');
     $('#watch-error').hidden = false;
-    setText($('#watch-error'), watchError);
+    setText($('#watch-error'), watchErrors.price);
     field.focus();
     return;
   }
-  const id = entry.id;
-  if (watchRequest?.args.entry_id !== id || watchRequest.args.target_cents !== target) {
-    watchRequest = {id:api.requestId(), args:{entry_id:id, expected_version:entry.version, target_cents:target}};
+  return saveWatch('price', target);
+}
+
+async function saveWatch(type, value) {
+  const entry = entryById(selected);
+  if (!entry || watchBusy) return;
+  const id = entry.id, price = type === 'price';
+  const key = price ? 'target_cents' : 'enabled';
+  const previous = watchRequests[type];
+  if (previous?.args.entry_id !== id || previous.args[key] !== value) {
+    watchRequests[type] = {id:api.requestId(), args:{entry_id:id, expected_version:entry.version, [key]:value}};
   }
-  const request = watchRequest;
-  watchBusy = id;
-  watchError = '';
+  const request = watchRequests[type];
+  watchBusy = type;
+  watchErrors[type] = '';
   renderDetail();
   let success = false;
   try {
-    const result = await api.command('set_price_watch', request.args, request.id);
+    const result = await api.command(`set_${type}_watch`, request.args, request.id);
     if (selected === id) {
-      detailGeneration++;
-      Object.assign(entryById(id), {version:result.version, priceWatchTarget:result.data.price_watch_target_cents});
-      watchDraft = null;
-      watchRequest = null;
+      const current = entryById(id);
+      if (current && result.version >= current.version) {
+        detailGeneration++;
+        current.version = result.version;
+        if (price) current.priceWatchTarget = result.data.price_watch_target_cents;
+        else current.restockWatchEnabled = result.data.restock_watch_enabled;
+      } else await loadDetail(id);
+      if (price) watchDraft = null;
+      delete watchRequests[type];
       success = true;
     }
   } catch (error) {
     if (selected === id) {
-      watchError = error.code === 'conflict' ? 'Limit nebo položka se mezitím změnily. Zkontroluj údaje a ulož je znovu.' : error.message;
-      if (!error.uncertain) watchRequest = null;
+      watchErrors[type] = error.code === 'conflict' ? 'Položka se mezitím změnila. Zkontroluj nastavení a zkus to znovu.' : error.message;
+      if (!error.uncertain) delete watchRequests[type];
       if (error.code === 'conflict') await loadDetail(id);
     }
   } finally {
     watchBusy = null;
+    if (selected) renderDetail();
     if (selected === id) {
-      renderDetail();
-      $('#watch-save')?.focus({preventScroll:true});
-      if (success) toast(disable ? 'Hlídání ceny je vypnuté.' : 'Cenový limit je uložený.');
+      if (price && document.activeElement?.id === 'detail-close') $('#watch-save')?.focus({preventScroll:true});
+      if (success) toast(price ? (value == null ? 'Hlídání ceny je vypnuté.' : 'Cenový limit je uložený.')
+        : (value ? 'Hlídání skladu je zapnuté.' : 'Hlídání skladu je vypnuté.'));
     }
   }
 }
@@ -856,7 +887,8 @@ function renderDetail() {
       <a class="button primary" id="open-shop" href="${escape(entry.url)}" target="_blank" rel="noopener noreferrer">Otevřít v obchodě ${icon('external')}</a>
       ${entry.removedAt ? `<button type="button" class="button secondary" data-action="restore" data-id="${id}">${icon('restore')} Obnovit položku</button>` :
         (entry.state === 'active' ? `<button type="button" class="button secondary" data-action="purchase" data-id="${id}">${icon('bag')} Zapsat nákup</button>` : '')}
-      ${watch ? `<a class="text-button jump-watch" href="#price-watch-title">${icon('bell')} ${entry.priceWatchTarget == null ? 'Hlídat cenu' : 'Cenový limit'}</a>` : ''}
+      ${watch ? `<a class="text-button jump-watch" href="#price-watch-title">${icon('bell')} ${entry.restockWatchEnabled !== undefined
+        ? 'Hlídat položku' : entry.priceWatchTarget == null ? 'Hlídat cenu' : 'Cenový limit'}</a>` : ''}
     </div>
     ${days ? `<div class="detail-quiet">Upozornění pozastavena ještě ${days} dní.<button type="button" class="text-button" data-action="unmute" data-id="${id}">Obnovit</button></div>` : ''}
     <div class="pricing-layout${watch ? ' has-watch' : ''}"><section class="detail-section" aria-labelledby="price-history-title">
@@ -1453,6 +1485,7 @@ async function loadLive() {
       ...entry, historyLoaded:true,
       observations:detail.observations, priceHistories:detail.priceHistories, purchases:detail.purchases,
       offers:detail.offers, lowestOfferId:detail.lowestOfferId, priceWatchTarget:detail.priceWatchTarget,
+      restockWatchEnabled:detail.restockWatchEnabled,
     } : entry);
   }
   state = {version:1,entries};
@@ -1566,7 +1599,9 @@ function renderInbox() {
     <a class="alert-row" href="${overviewPath}items/${escape(alert.entry_id)}" data-alert="${alert.id}" id="alert-${alert.id}">
       <span class="alert-state" ${alert.read_at ? 'hidden' : ''}><span class="sr-only">Nepřečtené upozornění. </span></span>
       <strong>${escape(alert.label)}</strong><time datetime="${escape(alert.observed_at)}">${date(alert.observed_at)}</time>
-      <span class="alert-meta">${money(alert.price_cents)} · ${escape(alert.shop.replace(/^www\./, ''))} · limit ${money(alert.target_cents)}</span>
+      <span class="alert-meta">${alert.kind === 'restock'
+        ? `Znovu skladem · ${escape(alert.shop.replace(/^www\./, ''))}`
+        : `${money(alert.price_cents)} · ${escape(alert.shop.replace(/^www\./, ''))} · limit ${money(alert.target_cents)}`}</span>
     </a></li>`).join('')}</ul>` : (inboxFailed ? '' : `<p class="inbox-message" role="status">${empty}</p>`);
   renderMarkup($('#notifications-content'), alerts +
     (inboxFailed ? '<p class="inbox-message" role="status">Upozornění se nepodařilo načíst.</p><button type="button" class="text-button inbox-more" id="inbox-retry">Zkusit znovu</button>' : '') +
@@ -1639,9 +1674,14 @@ if(live){
   $('#notifications').hidden=false;
   document.addEventListener('input', watchInput);
   document.addEventListener('submit', event => {
-    if (event.target.id !== 'price-watch-form') return;
+    const form = event.target.id;
+    if (form !== 'price-watch-form' && form !== 'restock-watch-form') return;
     event.preventDefault();
-    savePriceWatch();
+    if (form === 'price-watch-form') savePriceWatch();
+    else {
+      const enabled = entryById(selected)?.restockWatchEnabled;
+      if (typeof enabled === 'boolean') saveWatch('restock', !enabled);
+    }
   });
   document.addEventListener('click', event => {
     if (event.target.closest('#watch-stop')) savePriceWatch(true);

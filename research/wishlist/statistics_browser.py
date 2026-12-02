@@ -92,8 +92,13 @@ def fixture(path):
 
     for price, availability in (("1000.00", "in_stock"), ("750.00", "in_stock"), (None, "out_of_stock"), ("750.00", "in_stock")):
         observe(price, availability)
+        if availability == "out_of_stock":
+            watch = call("set_restock_watch", {"entry_id": kettle["entry_id"], "expected_version": kettle["version"], "enabled": True})
+            kettle["version"] = watch["version"]
         check_at += timedelta(days=1)
     check_at -= timedelta(days=1)
+    watch = call("set_restock_watch", {"entry_id": kettle["entry_id"], "expected_version": kettle["version"], "enabled": False})
+    kettle["version"] = watch["version"]
     call("add_offer", {"entry_id": kettle["entry_id"], "expected_version": kettle["version"],
                        "url": "https://www.fabini.cz/products/synthetic-alternative", "same_variant": True})
     observe("850.00")
@@ -472,6 +477,31 @@ def main():
                         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                         if width != 320:
                             page.screenshot(path=str(args.output / f"wishlist-price-history-{width}.png"), full_page=True)
+                    stock_watch = page.locator("#restock-watch-save")
+                    limit = page.locator("#watch-price")
+                    expect(stock_watch).to_have_text("Zapnout hlídání skladu")
+                    limit.fill("625,50")
+                    stock_watch.focus()
+                    page.keyboard.press("Enter")
+                    expect(stock_watch).to_have_text("Vypnout hlídání skladu")
+                    expect(stock_watch).to_be_focused()
+                    expect(limit).to_have_value("625,50")
+                    expect(page.locator("#watch-stop")).to_have_count(0)
+                    assert stock_watch.bounding_box()["height"] >= 44
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    audit("restock-watch-mobile")
+                    persisted = context.new_page()
+                    persisted.goto(detail_url)
+                    expect(persisted.locator("#restock-watch-save")).to_have_text("Vypnout hlídání skladu")
+                    persisted.close()
+                    stock_watch.click()
+                    expect(stock_watch).to_have_text("Zapnout hlídání skladu")
+                    expect(page.locator("#watch-stop")).to_have_count(0)
+                    page.locator("#notifications-toggle").click()
+                    alert = page.locator(".alert-row")
+                    expect(alert).to_contain_text("Znovu skladem · momenti.cz")
+                    alert.click()
+                    expect(page.locator("#notifications-panel")).to_be_hidden()
                     audit("detail-with-history")
                     page.locator("#history-info").click()
                     expect(page.locator("#info-dialog")).to_be_visible()

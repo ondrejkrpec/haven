@@ -383,7 +383,8 @@ class WebApplication:
 
     def read(self, db, request_id, operation, args):
         if operation == "notifications" and self.domain.store.price_watch:
-            return self.domain.response(request_id, "ok", data=price_watch.inbox(db, self.domain.owner_id, args))
+            data = price_watch.inbox(db, self.domain.owner_id, args, restock_watch=self.domain.store.restock_watch)
+            return self.domain.response(request_id, "ok", data=data)
         if operation == "statistics":
             return self.domain.response(request_id, "ok", data=statistics(self.domain, db, args))
         if operation == "list":
@@ -413,6 +414,8 @@ class WebApplication:
                 projected.update(self.offers(db, entry))
             if self.domain.store.price_watch:
                 projected["price_watch_target_cents"] = price_watch.target(db, self.domain.owner_id, entry["entry_id"])
+            if self.domain.store.restock_watch:
+                projected["restock_watch_enabled"] = price_watch.restock_enabled(db, self.domain.owner_id, entry["entry_id"])
             data = {"entry": projected}
         else:
             data = self.page(db, operation, entry, args)
@@ -434,6 +437,7 @@ class WebApplication:
         else:
             allowed = {"refresh": set(), "correct_purchase": {"purchase_id", "unit_price", "quantity", "purchase_date"},
                        "void_purchase": {"purchase_id"}, "set_price_watch": {"target_cents"},
+                       "set_restock_watch": {"enabled"},
                        "add_offer": {"url", "same_variant"}, "remove_offer": {"offer_id"}}
             if operation not in allowed or set(args) - {"entry_id", "expected_version"} - allowed[operation]:
                 raise ValueError("operation")
@@ -444,20 +448,26 @@ class WebApplication:
                 return self.domain.response(request_id, "not_found")
             if entry["version"] != args["expected_version"]:
                 return self.domain.response(request_id, "conflict")
-            if operation == "set_price_watch" and self.domain.store.price_watch:
-                if entry["state"] != "active" or "target_cents" not in args:
-                    raise ValueError("price_watch_entry")
+            if operation in ("set_price_watch", "set_restock_watch"):
+                if entry["state"] != "active":
+                    raise ValueError("watch_entry")
                 owner, entry_id = self.domain.owner_id, entry["entry_id"]
-                changed = price_watch.set_target(db, owner, entry_id, args["target_cents"])
+                now = self.domain.clock()
+                if operation == "set_price_watch" and self.domain.store.price_watch:
+                    changed = price_watch.set_target(db, owner, entry_id, args["target_cents"])
+                    data = {"price_watch_target_cents": args["target_cents"]}
+                elif operation == "set_restock_watch" and self.domain.store.restock_watch:
+                    changed = price_watch.set_restock(db, owner, entry_id, args["enabled"], now)
+                    data = {"restock_watch_enabled": args["enabled"]}
+                else:
+                    raise ValueError("watch_disabled")
                 version = entry["version"]
                 if changed:
                     db.execute("UPDATE entries SET version=version+1,updated_at=? WHERE owner_id=? AND entry_id=?",
-                               (stamp(self.domain.clock()), owner, entry_id))
+                               (stamp(now), owner, entry_id))
                     version += 1
                 return self.domain.response(request_id, "ok", committed=changed, entry_id=entry_id, version=version,
-                                            data={"price_watch_target_cents": args["target_cents"]})
-            if operation == "set_price_watch":
-                raise ValueError("price_watch_disabled")
+                                            data=data)
             if operation == "refresh":
                 return self.refresh(db, request_id, entry)
             if operation in ("add_offer", "remove_offer"):
@@ -506,6 +516,8 @@ class WebApplication:
                                  (now, offer_id, *scope))
             if not removed.rowcount:
                 return self.domain.response(request_id, "not_found")
+            if self.domain.store.restock_watch:
+                db.execute("DELETE FROM restock_waiting WHERE offer_id=?", (offer_id,))
         db.execute("UPDATE entries SET version=version+1, updated_at=? WHERE entry_id=? AND owner_id=?", (now, *scope))
         return self.domain.response(request_id, "ok", committed=True, entry_id=entry["entry_id"],
                                     version=entry["version"] + 1, data={"offer_id": offer_id})
