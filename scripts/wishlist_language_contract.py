@@ -17,6 +17,24 @@ def validate_category_request(request):
     return request
 
 
+def validate_discovery_request(request):
+    if not isinstance(request, dict) or set(request) != {"product_name"}:
+        raise ValueError("discovery_request")
+    validate_category_request({"name": request["product_name"]})
+    return request
+
+
+def discovery_query(name, value):
+    if not isinstance(value, str) or not 2 <= len(value) <= 96:
+        return None
+    words = value.split()
+    token = r"[^\W_]+(?:-[^\W_]+)*"
+    available = {word.casefold() for word in re.findall(token, name)}
+    if not 1 <= len(words) <= 6 or any(not re.fullmatch(token, word) or word.casefold() not in available for word in words):
+        return None
+    return " ".join(words)
+
+
 REASONS = {"purpose", "purchase_mode", "recipient", "which_item", "request", "unsupported", "prices_unavailable", "help"}
 QUESTIONS = {
     "purpose": "Je to pro tebe, nebo jako dárek? Pokud dárek, pro koho?",

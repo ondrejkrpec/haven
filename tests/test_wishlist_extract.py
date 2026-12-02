@@ -22,6 +22,18 @@ def page(records):
 
 
 class WishlistExtractTests(unittest.TestCase):
+    def test_identity_uses_only_valid_codes_from_the_exact_offer(self):
+        code = "0000000000017"
+        same = "0000000000024"
+        selected = product(gtin13=code)
+        other = product(url=URL.replace("two", "one"), gtin13=same)
+        self.assertNotIn("gtin", extract(page([other, selected]), URL)["offer"])
+        self.assertEqual(extract(page([other, selected]), URL, identify=True)["offer"]["gtin"], code)
+        self.assertNotIn("gtin", extract(page([selected, product(gtin13=same)]), URL, identify=True)["offer"])
+        self.assertNotIn("gtin", extract(page([product(gtin13="0000000000018")]), URL, identify=True)["offer"])
+        group = product() | {"gtin13": code, "offers": [product()["offers"], other["offers"]]}
+        self.assertNotIn("gtin", extract(page([group]), URL, identify=True)["offer"])
+
     def test_exact_variant_and_decimal_price_without_network_or_script_execution(self):
         html = page([product(url=URL.replace("two", "one"), price="1.00"), product()])
         html += '<script>throw new Error("this must not execute");</script>'

@@ -238,7 +238,7 @@ def fetch_alza_history(url):
         return failure("offer_unverified")
 
 
-def fetch(url, adapter, *, preview=False):
+def fetch(url, adapter, *, preview=False, identify=False):
     if adapter == alza_history.ADAPTER:
         return fetch_alza_history(url)
     try:
@@ -309,7 +309,8 @@ def fetch(url, adapter, *, preview=False):
                 elif parse_vilgain is not None:
                     candidate = parse_vilgain(html, url)
                 else:
-                    candidate = extract(html, url, resolve_fabini_variant=preview and adapter == "fabini-jsonld-v1")
+                    candidate = extract(html, url, resolve_fabini_variant=preview and adapter == "fabini-jsonld-v1",
+                                        identify=identify)
                 required = REQUIRED_EVIDENCE[adapter]
                 if candidate["status"] != "extracted" or required not in candidate.get("evidence", []):
                     return failure("offer_unverified", http_status=status)
@@ -317,11 +318,14 @@ def fetch(url, adapter, *, preview=False):
                 result = {"status": "ok", "reason": reason, "http_status": 200,
                           "retry_after": retry, "offer": candidate["offer"]}
                 picture = result["offer"].pop("image_url", None) or candidate.get("image_url")
+                gtin = result["offer"].pop("gtin", None)
                 if picture:
                     result["image_url"] = picture
                 validate_result(result, shop=host)
                 if preview and "variant_url" in candidate:
                     result["variant_url"] = candidate["variant_url"]
+                if identify and gtin:
+                    result["gtin"] = gtin
                 return result
             finally:
                 client.close()
@@ -370,8 +374,11 @@ def main():
         request = decode(sys.stdin.buffer.read(MAX_FRAME + 1))
         if sys.argv[1:] == ["--image"] and set(request) == {"shop", "url"}:
             result = fetch_image(request["shop"], request["url"])
-        elif sys.argv[1:] == ["--preview"] and set(request) == {"url", "adapter"}:
-            result = fetch(request["url"], request["adapter"], preview=True)
+        elif sys.argv[1:] in (["--preview"], ["--identify"]) and set(request) == {"url", "adapter"}:
+            result = fetch(request["url"], request["adapter"], preview=True, identify=sys.argv[1] == "--identify")
+        elif sys.argv[1:] == ["--catalog"] and set(request) == {"shop", "query"}:
+            from scripts.wishlist_discovery import catalog
+            result = catalog(request["shop"], request["query"])
         elif (sys.argv[1:] or set(request) != {"url", "job"} or not isinstance(request["url"], str)
                 or hashlib.sha256(request["url"].encode()).hexdigest() != request["job"]["url_sha256"]):
             raise ValueError("fetch_job")

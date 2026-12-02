@@ -233,7 +233,7 @@
             owner: root
             group: root
             mode: '0644'
-          loop: [wishlist_product_preview, wishlist_collector, wishlist_fetch, wishlist_extract,
+          loop: [wishlist_product_preview, wishlist_discovery, wishlist_collector, wishlist_fetch, wishlist_extract,
                  wishlist_interpreter, wishlist_model, wishlist_intimissimi, wishlist_vilgain]
 
         - name: Install schemas in both public code roots

@@ -36,7 +36,12 @@ class QuietHandler(WSGIRequestHandler):
         pass
 
 
-async def fixture_offer(payload, **_):
+async def fixture_offer(payload, *, identify=False, **_):
+    if identify:
+        primary = payload["url"] == "https://www.momenti.cz/synthetic-fixture/"
+        return {"status": "ok", "http_status": 200, "retry_after": 0, "gtin": "0000000000017",
+                "offer": {"name": "Testovací konvice", "sku": "EXAMPLE-1" if primary else "ALT-1",
+                          "price": "750.00" if primary else "725.00", "availability": "in_stock"}}
     if payload["url"].endswith("?dwvar_TOP100_Z_COL_INTU=123A"):
         return {"status": "failed", "http_status": 200, "retry_after": 0, "reason": "offer_unverified",
                 "variants": [{"size": "M", "url": "https://www.intimissimi.com/cz/product/synthetic-TOP100+++123AM.html"}]}
@@ -52,6 +57,16 @@ async def fixture_offer(payload, **_):
 
 async def fixture_category(_):
     return "home"
+
+
+async def fixture_discovery_query(_):
+    return None
+
+
+async def fixture_catalog(payload, **_):
+    assert payload["query"] == "0000000000017"
+    urls = (["https://www.ifantazie.cz/synthetic-discovery/"] if payload["shop"] == "www.ifantazie.cz" else [])
+    return {"http_status": 200, "retry_after": 0, "urls": urls}
 
 
 async def fixture_image(payload, **_):
@@ -211,8 +226,9 @@ def main():
                     for name in ("gambarino.woff2", "general-sans.woff2"):
                         shutil.copyfile(args.fonts / name, assets / name)
                 preview = PreviewServer(root / "preview.sock", ingress_uid=1000, fetcher=fixture_offer,
-                                        category_endpoint={}, image_fetcher=fixture_image)
+                                        category_endpoint={}, image_fetcher=fixture_image, catalog_fetcher=fixture_catalog)
                 preview.category_for = fixture_category
+                preview.query_for = fixture_discovery_query
                 with patch("scripts.wishlist_web_gateway.ROOT", assets):
                     gateway = Application({"origin": origin, "owner_login": "owner@example.com", "preview": {}},
                                           transport=lambda config, request: application.handle(request),
@@ -464,6 +480,31 @@ def main():
                     expect(direct.locator(".chart .price-series.average").first).to_be_visible()
                     expect(direct.locator("#overview")).to_be_hidden()
                     direct.close()
+                    assert "web.find_offers" not in operations
+                    find_offers = page.get_by_role("button", name="Najít další nabídky")
+                    find_offers.focus()
+                    page.keyboard.press("Enter")
+                    results = page.locator(".offer-search-results")
+                    expect(results).to_contain_text("Ověřené podle EAN")
+                    expect(results).to_contain_text("725")
+                    expect(find_offers).to_be_focused()
+                    assert operations.count("web.find_offers") == 1
+                    for width, height in ((1440, 1100), (390, 844), (320, 720)):
+                        page.set_viewport_size({"width": width, "height": height})
+                        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                        if width != 320:
+                            page.get_by_role("region", name="Nabídky v obchodech").screenshot(
+                                path=str(args.output / f"wishlist-offer-discovery-{width}.png"))
+                    audit("offer-discovery-mobile")
+                    add_result = results.get_by_role("button", name="Přidat nabídku z ifantazie.cz")
+                    add_result.click()
+                    expect(page.locator("#field-url")).to_have_value("https://www.ifantazie.cz/synthetic-discovery/")
+                    confirmation = page.get_by_role("checkbox", name="Je to stejná varianta produktu.")
+                    expect(confirmation).to_be_visible()
+                    expect(confirmation).not_to_be_checked()
+                    assert "web.add_offer" not in operations
+                    page.keyboard.press("Escape")
+                    expect(add_result).to_be_focused()
                     expect(page.locator("#open-shop")).to_have_class("button primary")
                     expect(page.locator(".detail-history")).to_contain_text("Dní s cenou")
                     page.get_by_role("button", name="Měsíc", exact=True).click()

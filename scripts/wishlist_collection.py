@@ -69,6 +69,16 @@ def validate_result(result, *, shop=None):
             raise ValueError("collection_history")
 
 
+def pinned_variant(db, offer_id):
+    # A catalog history ID verifies the requested URL independently of a merchant SKU.
+    previous = db.execute("""SELECT sku, currency FROM observations WHERE offer_id=? AND adapter<>?
+        ORDER BY sequence DESC LIMIT 1""", (offer_id, alza_history.ADAPTER)).fetchone()
+    saved = db.execute("SELECT value FROM metadata WHERE key=?", ("collection_availability:" + offer_id,)).fetchone()
+    availability = json.loads(saved[0]) if saved else {}
+    sku = previous["sku"] if previous else (availability.get("sku") if availability.get("availability") != "unknown" else None)
+    return sku, previous["currency"] if previous else None, availability
+
+
 class Collection:
     def __init__(self, domain, *, alza_history_enabled=False):
         self.domain = domain
@@ -200,15 +210,10 @@ class Collection:
                 if (alza_history.product(offer["url"])[0] != candidate["sku"]
                         or not (today - timedelta(days=1)).isoformat() <= result["history"][-1][0] <= today.isoformat()):
                     raise ValueError("collection_history_identity")
-            # A catalog ID verifies the requested URL independently from a merchant SKU.
-            previous = db.execute("""SELECT sku, currency FROM observations WHERE offer_id=? AND adapter<>?
-                ORDER BY sequence DESC LIMIT 1""", (row["offer_id"], alza_history.ADAPTER)).fetchone()
+            pinned_sku, pinned_currency, availability = pinned_variant(db, row["offer_id"])
             key = "collection_availability:" + row["offer_id"]
-            saved = db.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()
-            availability = json.loads(saved[0]) if saved else {}
-            pinned_sku = previous["sku"] if previous else (availability.get("sku") if availability.get("availability") != "unknown" else None)
             if ((not imported and pinned_sku is not None and candidate["sku"] != pinned_sku) or (
-                    previous and candidate["price"] is not None and candidate["currency"] != previous["currency"])):
+                    pinned_currency is not None and candidate["price"] is not None and candidate["currency"] != pinned_currency)):
                 result = {"status": "failed", "reason": "offer_unverified", "http_status": 200, "retry_after": 0}
             else:
                 # Retain the last verified stock state independently of price

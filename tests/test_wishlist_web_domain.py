@@ -107,6 +107,18 @@ class WebDomainTests(unittest.TestCase):
         self.observe("500.00")
         self.assertEqual(len(self.call("notifications", {})["data"]["alerts"]), 2)
 
+    def test_search_source_uses_pinned_offer_and_excludes_private_entry_fields(self):
+        result = self.call("add", {"url": "https://www.momenti.cz/synthetic/", "details": {
+            "label": "Private name", "note": "Private note"}})
+        entry = result["data"]["entry"]
+        self.observe(None, availability="out_of_stock")
+        source = self.call("offer_search_source", {"entry_id": entry["entry_id"]})
+        self.assertFalse(source["committed"])
+        self.assertEqual(source["data"], {"url": "https://www.momenti.cz/synthetic/", "sku": "SYNTHETIC-1",
+                                          "existing_shops": ["www.momenti.cz"], "entry_version": entry["version"]})
+        self.assertTrue(self.change("remove", self.get(entry))["committed"])
+        self.assertEqual(self.call("offer_search_source", {"entry_id": entry["entry_id"]})["code"], "not_found")
+
     def test_muted_watch_waits_for_a_fresh_low_and_survives_restart(self):
         entry = self.add(mode="recurring")
         self.change("set_price_watch", entry, target_cents=85000)

@@ -89,6 +89,30 @@ class GatewayTests(unittest.TestCase):
                            headers={"HTTP_ORIGIN": "https://haven.example.ts.net", "HTTP_X_CSRF_TOKEN": self.csrf})
         self.assertEqual(denied["status"], "403 Forbidden")
 
+    def test_offer_search_binds_the_read_only_source_before_preview(self):
+        self.bootstrap()
+        endpoint = {"socket": "/run/test-preview/request.sock", "service_uid": 1200}
+        self.app.config["preview"] = endpoint
+        self.app.preview_transport = Mock(return_value={"code": "ok", "data": {"status": "ready", "offers": []}})
+        source = {"url": "https://www.momenti.cz/synthetic/", "sku": "SYNTHETIC", "existing_shops": ["www.momenti.cz"]}
+        self.app.transport = Mock(return_value={"code": "ok", "data": source | {"entry_version": 3}})
+        request = {"protocol_version": 1, "request_id": "a" * 32, "operation": "web.find_offers",
+                   "arguments": {"entry_id": "wi_" + "a" * 32}}
+        headers = {"HTTP_ORIGIN": "https://haven.example.ts.net", "HTTP_X_CSRF_TOKEN": self.csrf}
+        direct = request | {"operation": "web.offer_search_source"}
+        injected = request | {"arguments": request["arguments"] | {"url": "https://elsewhere.example/"}}
+        self.assertEqual(self.call("/api/command", method="POST", payload=direct, headers=headers)["status"], "403 Forbidden")
+        self.assertEqual(self.call("/api/command", method="POST", payload=injected, headers=headers)["status"], "400 Bad Request")
+        self.assertEqual(self.call("/api/command", method="POST", payload=request,
+                                   headers=headers | {"HTTP_X_CSRF_TOKEN": "wrong"})["status"], "403 Forbidden")
+        self.app.transport.assert_not_called()
+        self.app.preview_transport.assert_not_called()
+        result = self.call("/api/command", method="POST", payload=request, headers=headers)
+        self.assertEqual(result["status"], "200 OK")
+        self.assertEqual(json.loads(result["body"])["data"], {"status": "ready", "offers": [], "entry_version": 3})
+        self.app.transport.assert_called_once_with(self.app.config, direct)
+        self.app.preview_transport.assert_called_once_with(endpoint, request | {"arguments": source}, timeout=23)
+
     def test_cookie_is_secure_scoped_and_httponly_and_csrf_requires_origin(self):
         response = self.bootstrap()
         cookie = response["headers"]["Set-Cookie"]

@@ -15,7 +15,7 @@ FILES = (
     *(f"{root}/scripts/{module}.py" for root in ("/opt/haven-wishlist", "/var/lib/haven/haven-tools") for module in MODULES),
     "/var/lib/haven/haven-tools/scripts/wishlist_notify.py",
     *(f"/opt/haven-wishlist/scripts/{module}.py" for module in
-      ("wishlist_product_preview", "wishlist_collector", "wishlist_fetch", "wishlist_extract",
+      ("wishlist_product_preview", "wishlist_discovery", "wishlist_collector", "wishlist_fetch", "wishlist_extract",
        "wishlist_interpreter", "wishlist_model", "wishlist_intimissimi", "wishlist_vilgain")),
     "/opt/haven-wishlist/schemas/wishlist-request-v1.schema.json",
     "/var/lib/haven/haven-tools/schemas/wishlist-request-v1.schema.json",

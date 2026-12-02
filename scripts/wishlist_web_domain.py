@@ -13,7 +13,7 @@ import sqlite3
 from uuid import uuid4
 
 from scripts import wishlist_alza_history as alza_history, wishlist_price_watch as price_watch
-from scripts.wishlist_collection import ADAPTERS
+from scripts.wishlist_collection import ADAPTERS, pinned_variant
 from scripts.wishlist_contract import CATEGORIES, COMMAND_VALIDATOR
 from scripts.wishlist_domain import canonical, digest, instant, source_host, stamp
 from scripts.wishlist_price_watch import cents
@@ -352,7 +352,7 @@ class WebApplication:
                 raise ValueError("web_request")
             request_id = digest(["web", self.domain.owner_id, request["request_id"]])
             operation, args = request["operation"][4:], request["arguments"]
-            read = operation in ("list", "get", "history", "purchases", "statistics", "photo", "notifications")
+            read = operation in ("list", "get", "history", "purchases", "statistics", "photo", "notifications", "offer_search_source")
             with self.domain.store.transaction() as db:
                 if read:
                     return self.read(db, request_id, operation, args)
@@ -387,6 +387,13 @@ class WebApplication:
             return self.domain.response(request_id, "ok", data=data)
         if operation == "statistics":
             return self.domain.response(request_id, "ok", data=statistics(self.domain, db, args))
+        if operation == "offer_search_source":
+            if set(args) != {"entry_id"} or not ENTRY.fullmatch(args["entry_id"]):
+                raise ValueError("offer_search_entry")
+            entry = self.domain._entry(db, args["entry_id"])
+            if entry is None or entry["state"] != "active" or not self.domain.store.multiple_offers:
+                return self.domain.response(request_id, "not_found")
+            return self.offer_search_source(db, request_id, entry)
         if operation == "list":
             if not COMMAND_VALIDATOR.is_valid({"operation": "wishlist.list", "arguments": args}) or args.get("limit", 15) > 20:
                 raise ValueError("list")
@@ -420,6 +427,15 @@ class WebApplication:
         else:
             data = self.page(db, operation, entry, args)
         return self.domain.response(request_id, "ok", data=data)
+
+    def offer_search_source(self, db, request_id, entry):
+        shops = [row[0] for row in db.execute("""SELECT shop_host FROM offers
+            WHERE entry_id=? AND owner_id=? AND disabled_at IS NULL""", (entry["entry_id"], self.domain.owner_id))]
+        if len(shops) > MAX_ALTERNATIVES:
+            return self.domain.response(request_id, "ok", data={"status": "limit"})
+        sku, _, _ = pinned_variant(db, entry["offer_id"])
+        return self.domain.response(request_id, "ok", data={"url": entry["url"], "existing_shops": shops,
+                                                            "sku": sku, "entry_version": entry["version"]})
 
     def change(self, db, request_id, operation, args):
         mapping = {"add": "add", "update": "update", "purchase": "record_purchase", "remove": "remove", "restore": "restore", "unmute": "resume"}

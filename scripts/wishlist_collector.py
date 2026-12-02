@@ -64,9 +64,12 @@ async def run_fetch(admission, *, timeout=40):
     return await run_fetch_process({"url": url, "job": job}, timeout=timeout)
 
 
-async def run_fetch_process(payload, *, timeout, preview=False):
-    result = await fetch_process(payload, timeout=timeout, mode="--preview" if preview else None)
-    preview_fields = {"variant_url", "variants"} if preview else set()
+async def run_fetch_process(payload, *, timeout, preview=False, identify=False):
+    mode = "--identify" if identify else "--preview" if preview else None
+    result = await fetch_process(payload, timeout=timeout, mode=mode)
+    preview_fields = {"variant_url", "variants"} if mode else set()
+    if identify:
+        preview_fields.add("gtin")
     validate_result({key: value for key, value in result.items() if key not in preview_fields})
     return result
 
