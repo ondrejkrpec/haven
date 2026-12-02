@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "source_revision": "6ba51d8d4b89f5607f620dcf55e6d81782c93120",
-  "checked_at_utc": "2026-12-02T10:34:13.537571+00:00",
+  "source_revision": "8e9dbaa29e7115662e040224ad2e8718a2fea047",
+  "checked_at_utc": "2026-12-02T15:35:34.943290+00:00",
   "files": [
     {
       "path": "_/css/site.css",
@@ -232,6 +232,10 @@
       "sha256": "2d4e11593e42f0ff62b068ce81f736d00fd2978f86409d02b29e1aa0f1c42165"
     },
     {
+      "path": "haven/adr/0021-wishlist-offer-discovery.html",
+      "sha256": "b961a820c46e04108b072acd8ad9e93eaeaf0db3b31320cf591251229eb350c2"
+    },
+    {
       "path": "haven/architecture.html",
       "sha256": "e9d92748d7a9487b449a7eabec901422646936c25d1f5b5776c1aceb6db87b46"
     },
@@ -385,7 +389,7 @@
     },
     {
       "path": "haven/wishlist-web.html",
-      "sha256": "52be523aefe60c9b5ccde0d89aaa27f3b4168abd616f617ae1135d0876bc1f04"
+      "sha256": "8d9b26e58791604265401b7ce32a39f73154f4906bc4eda7c9b66326574d92c3"
     },
     {
       "path": "index.html",

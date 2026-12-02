@@ -611,6 +611,20 @@ sudo tailscale serve status --json</code></pre>
 </div>
 </div>
 <div class="sect1">
+<h2 id="_find_offers_in_other_shops"><a class="anchor" href="#_find_offers_in_other_shops"></a>Find offers in other shops</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>On an active item&#8217;s detail page, use <strong>Najít další nabídky</strong>. Haven looks for the same product in the Momenti, iFantazie, Fabini and Czech Roborock catalogs, skipping shops already attached to the item. The original offer must come from one of those shops and expose a valid EAN for the exact saved variant. If searching by EAN yields no links, Terra can suggest a shorter query from the public product title.</p>
+</div>
+<div class="paragraph">
+<p>Haven shows a result only when its product page exposes the same valid code for the exact variant. The result shows the price and availability read from that page. Choose <strong>Přidat</strong>, check the variant in the existing form and save it to start normal price collection. Searching runs once per click and writes nothing to the wishlist. If a shop cannot be checked, the result tells you that the search was incomplete.</p>
+</div>
+<div class="paragraph">
+<p>The search uses the owner-authenticated gateway and isolated preview worker. It needs no database migration. The existing guarded wishlist web playbook installs the new feature alongside its matching workers. See <a href="adr/0021-wishlist-offer-discovery.html" class="xref page">ADR 0021</a> for the verification rules.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
 <h2 id="_item_pages_and_price_development"><a class="anchor" href="#_item_pages_and_price_development"></a>Item pages and price development</h2>
 <div class="sectionbody">
 <div class="paragraph">
