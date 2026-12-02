@@ -390,6 +390,15 @@
 </div>
 </div>
 <div class="sect2">
+<h3 id="_watch_for_a_restock"><a class="anchor" href="#_watch_for_a_restock"></a>Watch for a restock</h3>
+<div class="paragraph">
+<p>In an active item&#8217;s detail, open <strong>Hlídat položku</strong> and enable <strong>Návrat na sklad</strong>. The setting is independent of the price limit and applies to the original and attached offers. The first verified in-stock or limited-stock result after verified unavailability at the same shop adds one alert to the bell and queues a message from Nora. A new verified unavailable period can start another cycle. The first result for a new offer, unknown stock, backorders and failed checks do not count as a restock. When enabling the watch, a last verified unavailable status can start the first cycle.</p>
+</div>
+<div class="paragraph">
+<p>A recurring purchase&#8217;s mute applies to both watches. Restock notifications contain the shop and a link to the item. Schema 12 preserves existing thresholds, alert IDs, unread flags and delivery state. Older application code requires a matching pre-upgrade backup. See <a href="adr/0020-wishlist-price-watch.html" class="xref page">ADR 0020</a> for the shared delivery rules.</p>
+</div>
+</div>
+<div class="sect2">
 <h3 id="_prepare_and_install"><a class="anchor" href="#_prepare_and_install"></a>Prepare and install</h3>
 <div class="paragraph">
 <p>Build an independent dependency artifact; do not replace the JSON Schema or native Hermes environments:</p>

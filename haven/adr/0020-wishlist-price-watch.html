@@ -291,13 +291,24 @@
 </div>
 </div>
 <div class="sect1">
+<h2 id="_restock_alerts"><a class="anchor" href="#_restock_alerts"></a>Restock alerts</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Schema 12 adds an independent restock setting per item and a waiting record per offer. Verified unavailability starts a waiting period for that offer. A subsequent verified in-stock or limited-stock result consumes it and creates a typed alert in the same SQLite transaction. Unknown or failed checks leave the waiting record in place. Disabling the watch or removing an offer clears its waiting records. While purchase notifications are muted, the next verified available result after unmuting can complete the waiting period.</p>
+</div>
+<div class="paragraph">
+<p>The shared inbox and delivery lease handle both alert types. The migration copies existing price alerts with their IDs, read timestamps, delivery state and attempt data. Existing items start with restock watching off.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
 <h2 id="_recovery"><a class="anchor" href="#_recovery"></a>Recovery</h2>
 <div class="sectionbody">
 <div class="paragraph">
 <p>An acknowledged Telegram rate limit delays the queued send. An ambiguous network outcome or an expired send lease is recorded as uncertain because Telegram&#8217;s <a href="https://core.telegram.org/bots/api#sendmessage">sendMessage API</a> provides no idempotency key. Those events stay readable in Haven and are never automatically sent a second time. A successful send establishes Telegram&#8217;s acceptance of the message; an in-app read is a separate owner action.</p>
 </div>
 <div class="paragraph">
-<p>The sender follows the coordinator through a backup pause. A restore for verification stays isolated from Telegram, because replaying a pre-send database snapshot on another active host could repeat an alert. Schema 10 code cannot open schema 11 state. Recovery must use matching code and database versions as described in <a href="../wishlist-operations.html" class="xref page">wishlist operations</a>.</p>
+<p>The sender follows the coordinator through a backup pause. A restore for verification stays isolated from Telegram, because replaying a pre-send database snapshot on another active host could repeat an alert. Recovery must use matching code and database versions as described in <a href="../wishlist-operations.html" class="xref page">wishlist operations</a>.</p>
 </div>
 </div>
 </div>
