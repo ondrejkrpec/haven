@@ -11,9 +11,10 @@ from unittest.mock import AsyncMock
 from unittest.mock import Mock
 from types import SimpleNamespace
 
+from scripts.wishlist_discovery import links
 from scripts.wishlist_interpreter import CategoryServer
 from scripts.wishlist_media import IMAGE_FRAME_LIMIT, image_content
-from scripts.wishlist_model import category_login, suggest_category
+from scripts.wishlist_model import category_login, suggest_category, suggest_discovery
 from scripts.wishlist_product_preview import PreviewServer
 from scripts.wishlist_web_gateway import exchange
 
@@ -26,6 +27,72 @@ def request(url):
 
 
 class PreviewTests(unittest.IsolatedAsyncioTestCase):
+    def test_public_catalog_links_allow_only_reviewed_product_urls(self):
+        def result(url):
+            return {"url": url, "price": -100}
+
+        candidates = ["/products/match?_psq=synthetic&variant=123", "//elsewhere.example/products/invalid",
+                      "/products/wrong?new_variant=123"]
+        body = json.dumps({"resources": {"results": {"products": list(map(result, candidates))}}}).encode()
+        self.assertEqual(links("www.fabini.cz", body), ["https://www.fabini.cz/products/match?variant=123"])
+        html = b'<a href="/non-product/">Link</a><a class="name" data-micro="url" href="/synthetic/">Product</a>'
+        self.assertEqual(links("www.ifantazie.cz", html), ["https://www.ifantazie.cz/synthetic/"])
+
+    async def test_offer_search_verifies_matches_and_does_not_visit_attached_shops(self):
+        origin = "https://www.momenti.cz/synthetic/"
+        match = "https://www.ifantazie.cz/match/"
+        wrong = "https://www.ifantazie.cz/wrong/"
+        barcode = "0000000000017"
+        async def fetch(payload, **_):
+            url = payload["url"]
+            return {"status": "ok", "http_status": 200, "retry_after": 0,
+                    "gtin": "0000000000024" if url == wrong else barcode,
+                    "offer": {"sku": "SYNTHETIC", "name": "Syntetická pánev 24 cm",
+                              "price": "100.00", "availability": "in_stock"}}
+
+        async def catalog(payload, **_):
+            if payload["shop"] == "cz.roborock.com":
+                return {"http_status": 429, "retry_after": 20, "urls": None}
+            urls = [wrong, match] if payload["query"] == "pánev 24 cm" else []
+            return {"http_status": 200, "retry_after": 0, "urls": urls}
+
+        catalogs = AsyncMock(side_effect=catalog)
+        server = PreviewServer("/tmp/not-used.sock", ingress_uid=1000, clock=lambda: 100,
+                               fetcher=AsyncMock(side_effect=fetch), catalog_fetcher=catalogs)
+        server.query_for = AsyncMock(return_value="pánev 24 cm")
+        command = request(origin) | {"operation": "web.find_offers", "arguments": {
+            "url": origin, "existing_shops": ["www.fabini.cz"], "sku": "SYNTHETIC"}}
+        result = await server.respond(command)
+        self.assertFalse(result["committed"])
+        self.assertEqual(result["data"], {"status": "ready", "checked_shops": 1, "total_shops": 2, "offers": [
+            {"url": match, "name": "Syntetická pánev 24 cm", "price": "100.00", "availability": "in_stock"}]})
+        self.assertNotIn("www.fabini.cz", [call.args[0]["shop"] for call in catalogs.await_args_list])
+        self.assertEqual(server.retry_until["cz.roborock.com"], 86500)
+        self.assertEqual((await server.respond(command))["data"], {"status": "retry_later"})
+
+    async def test_offer_search_rejects_replaced_source_without_catalog_or_model_calls(self):
+        fetcher = AsyncMock(return_value={"status": "ok", "http_status": 200, "retry_after": 0,
+                                          "gtin": "0000000000017", "offer": {"sku": "CURRENT"}})
+        catalog = AsyncMock()
+        server = PreviewServer("/tmp/not-used.sock", ingress_uid=1000, fetcher=fetcher, catalog_fetcher=catalog)
+        server.query_for = AsyncMock()
+        args = {"url": "https://www.momenti.cz/synthetic/", "existing_shops": [], "sku": "PREVIOUS"}
+        self.assertEqual(await server.find_offers(args), {"status": "source_changed"})
+        catalog.assert_not_awaited()
+        server.query_for.assert_not_awaited()
+
+    def test_terra_offer_query_can_only_reuse_public_title_words(self):
+        client = Mock()
+        generate = client.chat.completions.create
+        choice = SimpleNamespace(finish_reason="stop", message=SimpleNamespace(tool_calls=[], content="Synthetic 24 cm"))
+        generate.return_value = SimpleNamespace(choices=[choice])
+        self.assertEqual(suggest_discovery(client, "Synthetic pánev 24 cm"), {"query": "Synthetic 24 cm"})
+        sent = generate.call_args.kwargs
+        self.assertEqual(sent["tools"], [])
+        self.assertEqual(sent["model"], "gpt-6.1-terra")
+        choice.message.content = "Synthetic 24 cm private"
+        self.assertEqual(suggest_discovery(client, "Synthetic pánev 24 cm"), {"query": None})
+
     def test_category_login_uses_latest_explicit_wishlist_grant_on_pinned_origin(self):
         origin = "https://provider.example/route"
         good = {"label": "wishlist", "auth_type": "oauth", "source": "manual:oauth", "id": "new",

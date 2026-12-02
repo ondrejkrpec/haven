@@ -100,6 +100,7 @@ const pendingActions = new Map(), refreshing = new Set();
 let toastReturn, highlightedId, highlightTimer;
 let watchDraft = null, watchView = null, watchErrors = {}, watchRequests = {}, watchBusy = null;
 let inbox = null, inboxFailed = false, inboxGeneration = 0;
+let offerSearch = null;
 let onStatistics = false, statisticsRequest, statisticsTimer;
 let statisticsDate, statisticsCursors;
 const rendered = new WeakMap();
@@ -372,6 +373,8 @@ function showRoute() {
     statisticsRequest?.abort();
   }
   const previous = selected;
+  offerSearch?.controller?.abort();
+  offerSearch = null;
   if (!undoAction) dismissToast();
   selected = id;
   onStatistics = statistics;
@@ -670,13 +673,75 @@ function renderOffers(entry) {
   const best = entry.offers.find(offer => offer.id === entry.lowestOfferId && !offer.primary);
   return `<section class="detail-section" aria-labelledby="offers-title">
     <div class="section-title"><h3 id="offers-title">Nabídky v obchodech</h3>
-      ${entry.state === 'active' ? `<button type="button" class="text-button" data-action="add-offer"
-        data-id="${escape(entry.id)}">Přidat nabídku</button>` : ''}
+      ${entry.state === 'active' ? `<div class="offer-actions">
+        <button type="button" class="button secondary" data-action="find-offers" data-id="${escape(entry.id)}"
+          aria-disabled="${offerSearch?.status === 'loading'}">Najít další nabídky</button>
+        <button type="button" class="text-button" data-action="add-offer"
+          data-id="${escape(entry.id)}">Přidat nabídku</button></div>` : ''}
     </div>
     ${rows ? `<ul class="offer-list">${rows}</ul>` : ''}
     ${best ? `<a class="button secondary" href="${escape(best.url)}" target="_blank" rel="noopener noreferrer">
       Otevřít nejlevnější nabídku ${icon('external')}</a>` : ''}
+    ${entry.state === 'active' ? renderOfferSearch(entry) : ''}
   </section>`;
+}
+
+function offerSearchMessage(search, shown) {
+  const partial = search.checked_shops < search.total_shops;
+  if (search.status === 'ready') {
+    if (shown) return partial ? 'Ověřené výsledky. Některé obchody se nepodařilo prověřit.' : 'Ověřené podle EAN';
+    if (search.offers.length) return 'Všechny ověřené nabídky už jsou připojené.';
+    return partial ? 'Mezi dostupnými výsledky jsme shodu nenašli. Některé obchody se nepodařilo prověřit.'
+      : 'V prohledaných obchodech jsme nenašli nabídku se shodným EAN.';
+  }
+  return {
+    loading:'Hledám stejnou variantu v dalších obchodech…',
+    unsupported:'Pro původní obchod není vyhledávání dostupné. Nabídku můžeš přidat ručně.',
+    no_identity:'Původní varianta nemá ověřený EAN. Nabídku můžeš přidat ručně.',
+    source_changed:'Původní odkaz už neodpovídá sledované variantě.',
+    no_shops:'Všechny dostupné katalogy už jsou k položce připojené.',
+    retry_later:'Hledání je dočasně pozastavené. Zkus to za chvíli.',
+    unavailable:'Nabídky se nepodařilo ověřit. Zkus hledání znovu.',
+    limit:'Položka už má nejvyšší povolený počet nabídek.',
+    changed:'Položka se mezitím změnila. Zkus hledání znovu.',
+  }[search.status] || 'Nabídky se nepodařilo ověřit.';
+}
+
+function renderOfferSearch(entry) {
+  if (!offerSearch) return '';
+  const existing = new Set(entry.offers.map(offer => shopName(offer.url)));
+  const results = (offerSearch.offers || []).map((offer, index) => {
+    const shop = shopName(offer.url);
+    if (existing.has(shop)) return '';
+    return `<li class="offer-row">
+      <div class="offer-identity"><a href="${escape(offer.url)}" target="_blank" rel="noopener noreferrer">${escape(shop)}</a>
+        <span>${escape(offer.name)} · ${escape(stock(offer.availability))}</span></div>
+      <div class="offer-price"><strong>${offer.price == null ? '—' : money(Math.round(Number(offer.price) * 100))}</strong></div>
+      <button type="button" class="text-button" data-action="pick-found-offer" data-id="${escape(entry.id)}"
+        data-offer="${index}" aria-label="Přidat nabídku z ${escape(shop)}">Přidat</button>
+    </li>`;
+  }).join('');
+  return `<div class="offer-search-results"><p class="offer-search-status">${offerSearchMessage(offerSearch, Boolean(results))}</p>
+    ${results ? `<ul class="offer-list" aria-label="Ověřené nabídky">${results}</ul>` : ''}</div>`;
+}
+
+async function findOffers(id) {
+  if (selected !== id || offerSearch?.status === 'loading') return;
+  const controller = new AbortController();
+  offerSearch = {status:'loading', controller};
+  renderDetail();
+  setText($('#detail-announcement'), offerSearchMessage(offerSearch));
+  try {
+    const {data} = await api.command('find_offers', {entry_id:id}, api.requestId(), true, controller.signal);
+    if (controller.signal.aborted || selected !== id) return;
+    offerSearch = data.entry_version != null && data.entry_version !== entryById(id)?.version
+      ? {status:'changed'} : data;
+  } catch {
+    if (controller.signal.aborted || selected !== id) return;
+    offerSearch = {status:'unavailable'};
+  }
+  renderDetail();
+  setText($('#detail-announcement'), offerSearchMessage(offerSearch, Boolean(offerSearch.offers?.length)));
 }
 
 function watchPrice(value) {
@@ -1133,7 +1198,7 @@ function schedulePreview(input, delay = 450) {
   }, delay);
 }
 
-function openEditor(action, id = null, purchaseId = null) {
+function openEditor(action, id = null, purchaseId = null, found = null) {
   if (formBusy) return;
   if (!undoAction) dismissToast();
   stopPreview();
@@ -1149,7 +1214,7 @@ function openEditor(action, id = null, purchaseId = null) {
   if (action === 'add-offer') {
     setText($('#editor-title'), 'Přidat nabídku');
     setText($('#editor-submit'), 'Uložit nabídku');
-    $('#editor-fields').innerHTML = field('Odkaz z jiného obchodu', 'url', '',
+    $('#editor-fields').innerHTML = field('Odkaz z jiného obchodu', 'url', found?.url || '',
       'required type="url" maxlength="4096" spellcheck="false" placeholder="https://…"',
       `Stejná varianta jako u položky <strong>${escape(entry.name)}</strong>.`) + previewPanel +
       `<div id="offer-confirmation" hidden>
@@ -1157,7 +1222,8 @@ function openEditor(action, id = null, purchaseId = null) {
           <span>Je to stejná varianta produktu.</span></label>
         <p class="field-error" id="field-error-same_variant" hidden></p>
       </div>`;
-    showPreview('', '');
+    if (found) showPreview('ready', 'Ověřená nabídka.', {...found, shop:shopName(found.url)});
+    else showPreview('', '');
   } else if (['purchase','correct'].includes(action)) {
     const p = entry.purchases.find(p=>String(p.id)===String(purchaseId));
     $('#editor-title').textContent=action==='correct'?'Opravit nákup':'Zapsat nákup';
@@ -1195,7 +1261,8 @@ function openEditor(action, id = null, purchaseId = null) {
   }
   editorInitialValues = editorValues();
   if (!$('#editor').open) $('#editor').showModal();
-  const initialFocus = matchMedia('(pointer: coarse)').matches ? '#editor-title' : '#editor-fields input:not([readonly])';
+  const initialFocus = matchMedia('(pointer: coarse)').matches ? '#editor-title' :
+    found ? '#field-same_variant' : '#editor-fields input:not([readonly])';
   $(initialFocus)?.focus({preventScroll:true});
 }
 function editorValues() {
@@ -1300,6 +1367,12 @@ function action(button){
   if(kind==='back'){closeDetail();return;}
   if(kind==='detail'){openDetail(id);return;}
   if(kind==='retry-history'){loadDetail(id);return;}
+  if(live && kind==='find-offers'){findOffers(id);return;}
+  if(live && kind==='pick-found-offer'){
+    const found = offerSearch?.offers?.[Number(button.dataset.offer)];
+    if (found && selected === id) openEditor('add-offer', id, null, found);
+    return;
+  }
   if(live && kind==='add-offer'){openEditor(kind,id);return;}
   if(live && !['purchase','edit','correct'].includes(kind)){liveAction(button).catch(error=>toast(error.message));return;}
   if(['purchase','edit','correct'].includes(kind)){openEditor(kind,id,button.dataset.purchase);return;}

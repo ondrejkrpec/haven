@@ -104,6 +104,7 @@ class Application:
         self.preview_transport = preview_transport
         self.preview_slots = BoundedSemaphore(2)
         self.category_slots = BoundedSemaphore(1)
+        self.discovery_slots = BoundedSemaphore(1)
         self.image_slots = BoundedSemaphore(2)
         self.secret = secrets.token_bytes(32)
         self.host = urlsplit(config["origin"]).netloc
@@ -175,6 +176,30 @@ class Application:
             return self.preview_transport(endpoint, request, timeout=16 if category else 10)
         finally:
             slots.release()
+
+    def find_offers(self, request):
+        args = request.get("arguments")
+        if (set(request) != {"protocol_version", "request_id", "operation", "arguments"}
+                or not isinstance(args, dict) or set(args) != {"entry_id"}
+                or not isinstance(args["entry_id"], str) or not re.fullmatch(r"wi_[a-f0-9]{32}", args["entry_id"])):
+            raise ValueError("offer_search_request")
+        endpoint = self.config.get("preview")
+        if endpoint is None:
+            return {"code": "ok", "data": {"status": "unsupported"}}
+        if not self.discovery_slots.acquire(blocking=False):
+            return {"code": "ok", "data": {"status": "retry_later"}}
+        try:
+            source = self.transport(self.config, request | {"operation": "web.offer_search_source"})
+            if source.get("code") != "ok" or "status" in source["data"]:
+                return source
+            version = source["data"]["entry_version"]
+            bound = {key: source["data"][key] for key in ("url", "existing_shops", "sku")}
+            result = self.preview_transport(endpoint, request | {"arguments": bound}, timeout=23)
+            if result.get("code") == "ok":
+                result["data"]["entry_version"] = version
+            return result
+        finally:
+            self.discovery_slots.release()
 
     def photo(self, kind, photo_id):
         endpoint = self.config.get("preview")
@@ -264,6 +289,8 @@ class Application:
             request = decode(raw)
             if request.get("operation") in ("web.preview", "web.preview_category"):
                 result = self.product_preview(request)
+            elif request.get("operation") == "web.find_offers":
+                result = self.find_offers(request)
             elif request.get("operation") in OPERATIONS:
                 result = self.transport(self.config, request)
             else:

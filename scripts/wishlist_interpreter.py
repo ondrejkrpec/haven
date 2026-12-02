@@ -10,7 +10,9 @@ import stat
 import sys
 import time
 
-from scripts.wishlist_language_contract import PRODUCT_CATEGORIES, validate_category_request, validate_decision, validate_input
+from scripts.wishlist_language_contract import (
+    PRODUCT_CATEGORIES, discovery_query, validate_category_request, validate_decision, validate_discovery_request, validate_input,
+)
 from scripts.wishlist_protocol import close_writer, peer_uid, read_frame, write_frame
 from scripts.wishlist_socket import PeerServer, private_directory, socket_path
 
@@ -56,17 +58,19 @@ class NativeWorker:
         self.source, self.home, self.python = Path(source), Path(home), Path(python)
         self.credential_lock = asyncio.Lock()
 
-    async def interpret(self, prepared, *, category=False):
-        if category and self.credential_lock.locked():
-            return {"category": None}
+    async def interpret(self, prepared, *, category=False, discovery=False):
+        if (category or discovery) and self.credential_lock.locked():
+            return {"query" if discovery else "category": None}
         async with self.credential_lock:
-            return await self.run(prepared, category=category)
+            return await self.run(prepared, category=category, discovery=discovery)
 
-    async def run(self, prepared, *, category):
+    async def run(self, prepared, *, category, discovery=False):
         command = [str(self.python), "-B", "-m", "scripts.wishlist_model",
                    "--source", str(self.source), "--home", str(self.home)]
         if category:
             command.append("--category")
+        elif discovery:
+            command.append("--discovery")
         environment = {"PATH": str(self.python.parent) + ":/usr/bin:/bin", "HOME": str(self.home.parent),
                        "HERMES_HOME": str(self.home), "HERMES_RUNTIME_DIR": str(self.home / "tools"),
                        "PYTHONPATH": str(ROOT) + os.pathsep + str(ROOT / "vendor"),
@@ -79,7 +83,7 @@ class NativeWorker:
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             start_new_session=True, limit=8192)
         try:
-            async with asyncio.timeout(14 if category else WORKER_TIMEOUT):
+            async with asyncio.timeout(14 if category or discovery else WORKER_TIMEOUT):
                 await write_frame(process.stdin, prepared)
                 process.stdin.close()
                 response = await read_frame(process.stdout)
@@ -119,11 +123,18 @@ class CategoryServer(PeerServer):
         self.next_attempt = 0
 
     async def respond(self, request):
-        validate_category_request(request)
+        discovery = set(request) == {"product_name"}
+        if discovery:
+            validate_discovery_request(request)
+        else:
+            validate_category_request(request)
         now = self.clock()
         if now < self.next_attempt:
-            return {"category": None}
+            return {"query" if discovery else "category": None}
         self.next_attempt = now + 5
+        if discovery:
+            answer = await self.backend.interpret(request, discovery=True)
+            return {"query": discovery_query(request["product_name"], answer.get("query"))}
         response = await self.backend.interpret(request, category=True)
         category = response.get("category")
         return {"category": category if category in PRODUCT_CATEGORIES else None}

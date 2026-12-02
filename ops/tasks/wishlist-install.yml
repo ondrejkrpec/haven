@@ -86,6 +86,7 @@
     - wishlist_collector
     - wishlist_fetch
     - wishlist_extract
+    - wishlist_discovery
     - wishlist_media
     - wishlist_alza
     - wishlist_alza_history

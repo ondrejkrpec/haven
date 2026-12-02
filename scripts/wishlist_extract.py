@@ -17,6 +17,7 @@ AVAILABILITY = {
     "PreOrder": "preorder", "BackOrder": "backorder", "LimitedAvailability": "limited",
     "Discontinued": "discontinued",
 }
+GTIN_FIELDS = ("gtin", "gtin8", "gtin12", "gtin13", "gtin14")
 
 
 class ExtractionError(ValueError):
@@ -228,11 +229,11 @@ def roborock_variants(products, requested):
         if product_url is None or identity(product_url) != (host, path, ()):
             continue
         selected_sku = one(product, "sku", required=False)
-        for offer in values(product, "offers"):
-            if not isinstance(offer, dict) or "Offer" not in types(offer):
-                continue
+        offers = [(offer, one(offer, "sku", required=False)) for offer in values(product, "offers")
+                  if isinstance(offer, dict) and "Offer" in types(offer)]
+        selected_is_unique = selected_sku is not None and sum(sku == selected_sku for _, sku in offers) == 1
+        for offer, sku in offers:
             url = one(offer, "url", required=False)
-            sku = one(offer, "sku", required=False)
             if url is None or sku is None:
                 continue
             offer_host, offer_path, offer_query = identity(url)
@@ -240,15 +241,25 @@ def roborock_variants(products, requested):
                     or offer_query[0][0] != "variant" or not re.fullmatch(r"[1-9][0-9]{0,19}", offer_query[0][1])):
                 continue
             image = values(offer, "image") or (values(product, "image") if selected_sku == sku else [])
-            variants.append(({**product, "sku": sku, "offers": [offer], "image": image}, source))
+            scoped = {key: value for key, value in product.items()
+                      if key not in GTIN_FIELDS or (selected_is_unique and selected_sku == sku)}
+            variants.append(({**scoped, "sku": sku, "offers": [offer], "image": image}, source))
             if selected_sku == sku:
                 defaults.add(f"https://{host}{path}?variant={offer_query[0][1]}")
     default = defaults.pop() if not query and len(defaults) == 1 else None
     return variants, default
 
 
-def exact_offer(products, requested, required_condition):
+def gtin_key(value):
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[0-9]{8}|[0-9]{12,14})", value) or not int(value):
+        return None
+    weighted = sum(int(digit) * (3 if index % 2 else 1) for index, digit in enumerate(reversed(value)))
+    return value.zfill(14) if weighted % 10 == 0 else None
+
+
+def exact_offer(products, requested, required_condition, *, identify=False):
     candidates, sources, images = {}, set(), set()
+    barcodes = []
     for product, source in products:
         offers = values(product, "offers")
         for offer in offers:
@@ -277,15 +288,23 @@ def exact_offer(products, requested, required_condition):
             }
             if len(offers) == 1 and result["sku"] and (image := product_image(product, offer_url)):
                 images.add(image)
+            if identify:
+                # Product-level GTIN is only evidence when its offer is unambiguous.
+                records = (offer, product) if len(offers) == 1 else (offer,)
+                barcodes.extend(str(value).strip() for record in records for key in GTIN_FIELDS for value in values(record, key))
             signature = json.dumps(result, sort_keys=True)
             candidates[signature] = result
             sources.add(source)
     if len(candidates) > 1:
         raise ExtractionError("conflicting_offers")
-    return next(iter(candidates.values()), None), sorted(sources), next(iter(images)) if len(images) == 1 else None
+    candidate = next(iter(candidates.values()), None)
+    identities = {gtin_key(value) for value in barcodes}
+    if candidate is not None and len(identities) == 1 and None not in identities:
+        candidate["gtin"] = min(barcodes, key=len)
+    return candidate, sorted(sources), next(iter(images)) if len(images) == 1 else None
 
 
-def extract(html, source_url, *, http_status=200, required_condition=None, resolve_fabini_variant=False):
+def extract(html, source_url, *, http_status=200, required_condition=None, resolve_fabini_variant=False, identify=False):
     """Return a candidate; a shop can additionally require an explicit item condition."""
     output = {"schema_version": 1, "http_status": http_status, "model_calls": 0}
     if http_status in (401, 403, 429):
@@ -321,13 +340,14 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
         variant_url = None
         if requested[0] == "cz.roborock.com":
             products, variant_url = roborock_variants(products, requested)
-        offer, evidence, image = exact_offer(products, identity(variant_url) if variant_url else requested, required_condition)
+        offer, evidence, image = exact_offer(products, identity(variant_url) if variant_url else requested,
+                                             required_condition, identify=identify)
         if offer is None and resolve_fabini_variant and requested in canonical:
             variant_url = single_fabini_variant(products, requested)
             if variant_url:
                 offer, evidence, image = exact_offer(
                     [(product, source) for product, source in products if source == "jsonld"],
-                    identity(variant_url), required_condition)
+                    identity(variant_url), required_condition, identify=identify)
         if offer is None:
             raise ExtractionError("exact_offer_missing")
         result = {**output, "status": "extracted", "reason": "structured_offer_candidate",

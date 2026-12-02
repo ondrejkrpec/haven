@@ -211,6 +211,14 @@ The original link, purchase reference and Telegram view use the original shop. Y
 
 Migration 10 preserves the original offer IDs and dependent history. Use the guarded wishlist web playbook with a verified backup and schema-10-compatible recovery tools. Verify a fresh backup after an upgrade. Older application code requires a compatible database snapshot.
 
+== Find offers in other shops
+
+On an active item's detail page, use *Najít další nabídky*. Haven looks for the same product in the Momenti, iFantazie, Fabini and Czech Roborock catalogs, skipping shops already attached to the item. The original offer must come from one of those shops and expose a valid EAN for the exact saved variant. If searching by EAN yields no links, Terra can suggest a shorter query from the public product title.
+
+Haven shows a result only when its product page exposes the same valid code for the exact variant. The result shows the price and availability read from that page. Choose *Přidat*, check the variant in the existing form and save it to start normal price collection. Searching runs once per click and writes nothing to the wishlist. If a shop cannot be checked, the result tells you that the search was incomplete.
+
+The search uses the owner-authenticated gateway and isolated preview worker. It needs no database migration. The existing guarded wishlist web playbook installs the new feature alongside its matching workers. See link:adr/0021-wishlist-offer-discovery.adoc[ADR 0021] for the verification rules.
+
 == Item pages and price development
 
 The item detail has a direct link at `/wishlist/items/ITEM_ID`. The same owner-authenticated application serves the list and item routes. Returning from a detail opened inside the wishlist restores the list's search, filters, sort and scroll position. A direct visit loads the item through the existing owner scope.

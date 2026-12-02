@@ -3,22 +3,26 @@
 import argparse
 import asyncio
 from collections import OrderedDict
+from contextlib import suppress
+from decimal import Decimal
 import re
 import signal
 import time
 
 from scripts import wishlist_alza_history as alza_history
 from scripts.wishlist_collection import ADAPTERS
-from scripts.wishlist_collector import request, run_fetch_process, run_image_process
+from scripts.wishlist_collector import fetch_process, request, run_fetch_process, run_image_process
+from scripts.wishlist_discovery import CATALOGS, MAX_RESULTS, product_link
 from scripts.wishlist_domain import source_host
-from scripts.wishlist_language_contract import PRODUCT_CATEGORIES
+from scripts.wishlist_extract import gtin_key
+from scripts.wishlist_language_contract import PRODUCT_CATEGORIES, discovery_query
 from scripts.wishlist_media import IMAGE_FRAME_LIMIT, image_url
 from scripts.wishlist_socket import PeerServer
 
 
 class PreviewServer(PeerServer):
     def __init__(self, path, *, ingress_uid, fetcher=run_fetch_process, clock=time.monotonic, category_endpoint=None,
-                 image_fetcher=run_image_process, alza_history_enabled=False):
+                 image_fetcher=run_image_process, alza_history_enabled=False, catalog_fetcher=fetch_process):
         super().__init__(path, ingress_uid=ingress_uid, deadline=25, max_connections=4, response_limit=IMAGE_FRAME_LIMIT)
         self.adapters = {host: adapter for host, adapter in ADAPTERS.items() if host != alza_history.SHOP}
         if alza_history_enabled:
@@ -33,6 +37,9 @@ class PreviewServer(PeerServer):
         self.preview_images = OrderedDict()
         self.image_cache = OrderedDict()
         self.image_fetcher = image_fetcher
+        self.catalog_fetcher = catalog_fetcher
+        self.discovery_active = False
+        self.next_discovery = 0
         self.retry_until = {}
         self.image_locks = {}
 
@@ -61,6 +68,8 @@ class PreviewServer(PeerServer):
         if request["operation"] == "web.preview_image":
             data = await self.preview_image(args)
             return result | {"data": data}
+        if request["operation"] == "web.find_offers":
+            return result | {"data": await self.find_offers(args)}
         if (request["operation"] != "web.preview" or set(args) != {"url"}
                 or not isinstance(args["url"], str) or not 1 <= len(args["url"]) <= 4096):
             raise ValueError("preview_arguments")
@@ -69,17 +78,11 @@ class PreviewServer(PeerServer):
         adapter = self.adapters.get(host)
         if adapter is None:
             return result | {"data": {"status": "unsupported"}}
-        if host in self.active_hosts or self.clock() < max(self.next_attempt.get(host, 0), self.retry_until.get(host, 0)):
+        if not self.reserve_host(host):
             return result | {"data": {"status": "retry_later"}}
-        self.active_hosts.add(host)
-        self.next_attempt[host] = self.clock() + 2
         try:
             outcome = await self.fetcher({"url": url, "adapter": adapter}, timeout=8, preview=True)
-            delay = outcome["retry_after"]
-            if outcome["http_status"] == 429:
-                delay = max(delay, 86400)
-            if delay:
-                self.retry_until[host] = max(self.retry_until.get(host, 0), self.clock() + delay)
+            delay = self.defer_host(host, outcome)
         finally:
             self.active_hosts.remove(host)
         if delay == 0 and host == "www.intimissimi.com" and (variants := outcome.get("variants")):
@@ -101,6 +104,128 @@ class PreviewServer(PeerServer):
             self.categories[request_id] = (self.clock() + 45, offer["name"])
             data["category_token"] = request_id
         return result | {"data": data}
+
+    def defer_host(self, host, outcome):
+        delay = outcome["retry_after"]
+        if outcome["http_status"] == 429:
+            delay = max(delay, 86400)
+        if delay:
+            self.retry_until[host] = max(self.retry_until.get(host, 0), self.clock() + delay)
+        return delay
+
+    def reserve_host(self, host):
+        now = self.clock()
+        if host in self.active_hosts or now < max(self.next_attempt.get(host, 0), self.retry_until.get(host, 0)):
+            return False
+        self.active_hosts.add(host)
+        self.next_attempt[host] = now + 2
+        return True
+
+    async def identify(self, host, url):
+        result = await self.fetcher({"url": url, "adapter": self.adapters[host]}, timeout=4.5, preview=True, identify=True)
+        self.defer_host(host, result)
+        return result
+
+    async def query_for(self, name):
+        if self.category_endpoint is None:
+            return None
+        try:
+            reply = await request(self.category_endpoint, {"product_name": name}, timeout=8)
+            return discovery_query(name, reply.get("query"))
+        except (OSError, ValueError, TimeoutError, EOFError):
+            return None
+
+    async def search_catalog(self, host, query):
+        result = await self.catalog_fetcher({"shop": host, "query": query}, timeout=4, mode="--catalog")
+        self.defer_host(host, result)
+        return result.get("urls")
+
+    async def find_in_shop(self, host, barcode, query):
+        if not self.reserve_host(host):
+            return False, None
+        try:
+            async with asyncio.timeout(16):
+                urls = await self.search_catalog(host, barcode)
+                if urls == [] and (words := await query()) and words != barcode:
+                    urls = await self.search_catalog(host, words)
+                if urls is None:
+                    return False, None
+                checked = True
+                for url in urls[:MAX_RESULTS]:
+                    if self.clock() < self.retry_until.get(host, 0):
+                        return False, None
+                    url = product_link(host, url)
+                    if url is None:
+                        checked = False
+                        continue
+                    outcome = await self.identify(host, url)
+                    if outcome["status"] != "ok":
+                        checked = False
+                        continue
+                    if gtin_key(outcome.get("gtin")) != gtin_key(barcode):
+                        continue
+                    link = product_link(host, outcome.get("variant_url", url))
+                    if link:
+                        offer = outcome["offer"]
+                        return True, {"url": link, "name": offer["name"], "price": offer["price"],
+                                      "availability": offer["availability"]}
+                return checked, None
+        except (TimeoutError, KeyError, TypeError, ValueError, OSError):
+            return False, None
+        finally:
+            self.active_hosts.remove(host)
+
+    async def find_offers(self, args):
+        if (set(args) != {"url", "existing_shops", "sku"} or not isinstance(args["existing_shops"], list)
+                or (args["sku"] is not None and (not isinstance(args["sku"], str) or not 1 <= len(args["sku"]) <= 100))
+                or len(args["existing_shops"]) > 12 or any(not isinstance(shop, str) for shop in args["existing_shops"])):
+            raise ValueError("discovery_arguments")
+        url = args["url"]
+        host = source_host(url)
+        if host not in CATALOGS:
+            return {"status": "unsupported"}
+        shops = sorted(CATALOGS - set(args["existing_shops"]) - {host})
+        if not shops:
+            return {"status": "no_shops"}
+        now = self.clock()
+        if self.discovery_active or now < self.next_discovery or not self.reserve_host(host):
+            return {"status": "retry_later"}
+        self.discovery_active = True
+        self.next_discovery = now + 20
+        try:
+            try:
+                origin = await self.identify(host, url)
+            finally:
+                self.active_hosts.remove(host)
+            if origin["status"] != "ok":
+                return {"status": "unavailable"}
+            if args["sku"] is not None and origin["offer"]["sku"] != args["sku"]:
+                return {"status": "source_changed"}
+            barcode = origin.get("gtin")
+            if not gtin_key(barcode):
+                return {"status": "no_identity"}
+            query_task = None
+
+            async def fallback_query():
+                nonlocal query_task
+                if query_task is None:
+                    query_task = asyncio.create_task(self.query_for(origin["offer"]["name"]))
+                return await asyncio.shield(query_task)
+
+            try:
+                results = await asyncio.gather(*(self.find_in_shop(shop, barcode, fallback_query) for shop in shops))
+            finally:
+                if query_task is not None:
+                    query_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await query_task
+            offers = [offer for _, offer in results if offer is not None]
+            offers.sort(key=lambda offer: (offer["price"] is None, Decimal(offer["price"] or 0), offer["url"]))
+            checked = sum(success for success, _ in results)
+            return {"status": "ready" if checked else "unavailable", "offers": offers,
+                    "checked_shops": checked, "total_shops": len(shops)}
+        finally:
+            self.discovery_active = False
 
     async def category_proposal(self, token):
         if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token):

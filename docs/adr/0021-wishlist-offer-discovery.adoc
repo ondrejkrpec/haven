@@ -1,0 +1,13 @@
+= ADR 0021: Verify discovered wishlist offers against the saved variant
+
+Status: implemented with synthetic coverage. Live owner acceptance is pending.
+
+== Decision
+
+An owner request identifies one active entry. The existing domain socket resolves it to the original public URL, the observed SKU when available and the set of linked shop domains. The gateway passes those fields to the isolated preview worker and binds the result to the entry version. The worker has no access to the database. The regular, version-checked attach operation still requires the owner's confirmation.
+
+The worker reads only the named shops' search endpoints, using the existing checked HTTPS transport. Each catalog search yields at most three leads. An exact product page must freshly verify a valid, matching GTIN on both ends. The saved SKU, when present, must still match the original offer. Conflicting codes and inherited codes from ambiguous variants cannot establish a match.
+
+When a catalog returns no links for the GTIN, the existing isolated language service may propose one query from the public product title. That service has no tools and the worker limits the query to words present in the title. Shop restrictions, variant identity, price and availability are determined independently of the model.
+
+The search has no persistent state or schedule. One request may run at a time, and the worker honors the affected shops' retry windows. The worker counts the catalogs it could check so the web page can flag incomplete results.

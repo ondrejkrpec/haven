@@ -1,0 +1,87 @@
+"""Read bounded, public store search pages for leads, never for prices or identity."""
+
+import http.client
+import re
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
+
+from scripts.wishlist_extract import Document
+from scripts.wishlist_protocol import decode
+
+SHOPTET = frozenset({"www.momenti.cz", "www.ifantazie.cz"})
+SHOPIFY = frozenset({"www.fabini.cz", "cz.roborock.com"})
+CATALOGS = SHOPTET | SHOPIFY
+MAX_RESULTS = 3
+MAX_BYTES = 2 * 1024 * 1024
+TRACKING = frozenset({"_pos", "_psq", "_psid", "_ss"})
+
+
+def product_link(shop, value):
+    if not isinstance(value, str) or not 1 <= len(value) <= 1024 or any(ord(char) < 33 for char in value):
+        return None
+    if not value.startswith(("/", "https://")) or value.startswith("//") or "\\" in value:
+        return None
+    try:
+        parsed = urlsplit(urljoin(f"https://{shop}", value))
+        if (parsed.scheme != "https" or parsed.netloc != shop or parsed.fragment
+                or not re.fullmatch(r"/(?:products/)?[a-z0-9][a-z0-9-]*/?", parsed.path)):
+            return None
+        query = parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=12)
+    except ValueError:
+        return None
+    if shop in SHOPTET and not query and re.fullmatch(r"/[a-z0-9][a-z0-9-]*/?", parsed.path):
+        return f"https://{shop}{parsed.path.rstrip('/')}/"
+    if shop not in SHOPIFY or not parsed.path.startswith("/products/"):
+        return None
+    params = [(key, value) for key, value in query if key not in TRACKING]
+    if params and (len(params) != 1 or params[0][0] != "variant" or not re.fullmatch(r"[1-9][0-9]{0,19}", params[0][1])):
+        return None
+    return f"https://{shop}{parsed.path.rstrip('/')}" + ("?" + urlencode(params) if params else "")
+
+
+def links(shop, body):
+    if shop in SHOPTET:
+        page = Document()
+        page.feed(body.decode("utf-8-sig"))
+        page.close()
+        found = (node.attrs.get("href") for node in page.nodes if node.tag == "a"
+                 and node.attrs.get("data-micro") == "url" and "name" in (node.attrs.get("class") or "").split())
+    else:
+        products = decode(body, limit=MAX_BYTES)["resources"]["results"]["products"]
+        if not isinstance(products, list) or len(products) > MAX_RESULTS:
+            raise ValueError("catalog_products")
+        found = (product.get("url") for product in products if isinstance(product, dict))
+    return list(dict.fromkeys(url for value in found if (url := product_link(shop, value))))[:MAX_RESULTS]
+
+
+def catalog(shop, query):
+    from scripts.wishlist_fetch import connection, retry_delay
+
+    result = {"http_status": None, "retry_after": 0, "urls": None}
+    if (not isinstance(shop, str) or shop not in CATALOGS or not isinstance(query, str)
+            or not re.fullmatch(r"[^\W_][\w -]{1,95}", query, re.UNICODE)):
+        return result
+    if shop in SHOPTET:
+        path = "/vyhledavani/?" + urlencode({"string": query})
+        media = "text/html"
+    else:
+        path = "/search/suggest.json?" + urlencode({"q": query, "resources[type]": "product",
+                                                   "resources[limit]": MAX_RESULTS})
+        media = "application/json"
+    try:
+        client = connection(shop)
+        try:
+            client.request("GET", path, headers={"User-Agent": "HavenWishlistCollector/1.0", "Accept": media,
+                                                  "Accept-Encoding": "identity", "Connection": "close"})
+            response = client.getresponse()
+            result.update(http_status=response.status, retry_after=retry_delay(response.getheader("Retry-After")))
+            if (response.status == 200 and not result["retry_after"]
+                    and response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() == media
+                    and response.getheader("Content-Encoding", "identity").lower() == "identity"):
+                body = response.read(MAX_BYTES + 1)
+                if len(body) <= MAX_BYTES:
+                    result["urls"] = links(shop, body)
+        finally:
+            client.close()
+    except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException, RecursionError):
+        pass
+    return result

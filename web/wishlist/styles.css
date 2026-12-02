@@ -769,6 +769,11 @@ dialog::backdrop { background: rgb(27 39 29 / .38); }
 }
 .section-title button { font-size: var(--caption); }
 .offer-list { list-style: none; padding: 0; margin: 0 0 .65rem; }
+.offer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; }
+.offer-actions .text-button { min-height: 44px; }
+.offer-actions [aria-disabled="true"] { cursor: progress; opacity: .7; translate: none; }
+.offer-search-results { margin-block-start: .7rem; }
+.offer-search-status { color: var(--muted); font-size: var(--caption); }
 .offer-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto 4.5rem;
