@@ -633,13 +633,14 @@ function renderPriceHistory(entry, now, period) {
   const series = priceHistory(entry.priceHistories?.values() ?? [entry.observations], now, period);
   if (!series.daily.length) return '<p class="chart-empty">V tomto období zatím nemáme ověřenou cenu.</p>';
   const last = series.daily.at(-1), first = series.daily[0];
+  const averageLabel = entry.offers?.length > 1 ? 'Průměr všech nabídek' : 'Průměrná cena za období';
   return '<div class="price-history-layout"><div class="history-plot">' + chart(series) +
     '<ul class="chart-legend"><li><span class="minimum"></span> Denní minimum</li>' +
     '<li><span class="average"></span> Denní průměr</li></ul><p class="chart-reading" id="chart-reading" role="status" hidden></p></div>' +
     '<dl class="history-stats">' +
     '<div><dt>Poslední denní minimum</dt><dd>' + money(last.minimum) + '</dd><dd class="history-stat-date">' + calendarDate(last.date) + '</dd></div>' +
     '<div><dt>Nejnižší cena za období</dt><dd>' + money(series.minimum) + '</dd></div>' +
-    '<div><dt>Průměrná cena za období</dt><dd>' + money(series.average) + '</dd></div></dl></div>' +
+    '<div><dt>' + averageLabel + '</dt><dd>' + money(series.average) + '</dd></div></dl></div>' +
     '<p class="chart-caption">Naměřeno od ' + calendarDate(first.date) + ' do ' + calendarDate(last.date) +
     ' · Dní s cenou: ' + series.daily.length + '</p>' +
     '<details id="daily-disclosure"><summary id="daily-summary">Denní ceny v tabulce</summary>' +
@@ -935,7 +936,7 @@ function renderDetail() {
   let comparisonText = '';
   if (market?.average != null) {
     const coverage = market.days === 1 ? 'den' : market.days < 5 ? 'dny' : 'dní';
-    comparisonText = `<p class="detail-reference">90denní průměr ${money(market.average)} · ${market.shops}
+    comparisonText = `<p class="detail-reference">90denní průměr aktuálních nabídek ${money(market.average)} · ${market.shops}
       ${market.shops === 1 ? 'obchod' : market.shops < 5 ? 'obchody' : 'obchodů'} · ${market.days} ${coverage} s cenou</p>`;
   } else if (!multipleOffers && current != null && stats.percentage != null && Math.abs(stats.percentage) >= 0.05) {
     comparisonText = `<p class="detail-reference">${escape(comparison(stats))} vůči 90dennímu průměru obchodu</p>`;
