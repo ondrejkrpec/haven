@@ -600,10 +600,13 @@ sudo tailscale serve status --json</code></pre>
 <h2 id="_manually_attach_an_offer"><a class="anchor" href="#_manually_attach_an_offer"></a>Manually attach an offer</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>In the detail of an active item, use <strong>Přidat nabídku</strong> to preview a product link from another supported shop. Check the product and confirm the exact variant before saving. The preview checks the submitted link and the owner confirms that its variant matches the original. Each shop has its own collection schedule, price and availability. The detail identifies the cheapest quote when at least two current prices can be compared. Offers with a failed or overdue check, an out-of-stock result or a discontinued product are excluded from the comparison. A price can still have unverified availability, which the offer row shows explicitly.</p>
+<p>In the detail of an active item, use <strong>Přidat nabídku</strong> to preview a product link from another supported shop. Check the product and confirm the exact variant before saving. The preview checks the submitted link and the owner confirms that its variant matches the original. Each shop has its own collection schedule, price and availability. The offers table marks the cheapest quote when at least two current prices can be compared. Offers with a failed or overdue check, an out-of-stock result or a discontinued product are excluded from the comparison. A price can still have unverified availability, which the offer row shows explicitly.</p>
 </div>
 <div class="paragraph">
 <p>The original link, purchase reference and Telegram view use the original shop. You can attach up to five additional shops, with one active offer per shop. Removing an alternative stops its collection and retains its price history. Adding back the exact saved URL resumes collection and requires a new check before it can compete on price.</p>
+</div>
+<div class="paragraph">
+<p>The detail of an active item with alternatives shows the cheapest currently verified price and its shop, even when only one offer has a current price. If that offer is from another shop, the detail links to it alongside the original link. The 90-day summary uses prices from shops with a current verified price and shows how many shops and measured days contribute. It gives each measured shop equal weight within a Prague calendar day and each measured day equal weight within the period. When no current quote is available, the detail can show a labelled last known price from the original shop.</p>
 </div>
 <div class="paragraph">
 <p>Migration 10 preserves the original offer IDs and dependent history. Use the guarded wishlist web playbook with a verified backup and schema-10-compatible recovery tools. Verify a fresh backup after an upgrade. Older application code requires a compatible database snapshot.</p>
