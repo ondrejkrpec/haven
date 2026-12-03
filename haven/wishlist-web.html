@@ -623,7 +623,16 @@ sudo tailscale serve status --json</code></pre>
 <p>Haven shows a result only when its product page exposes the same valid code for the exact variant. The result shows the price and availability read from that page. Choose <strong>Přidat</strong>, check the variant in the existing form and save it to start normal price collection. Searching runs once per click and writes nothing to the wishlist. If a shop cannot be checked, the result tells you that the search was incomplete.</p>
 </div>
 <div class="paragraph">
-<p>The search uses the owner-authenticated gateway and isolated preview worker. It needs no database migration. The existing guarded wishlist web playbook installs the new feature alongside its matching workers. See <a href="adr/0021-wishlist-offer-discovery.html" class="xref page">ADR 0021</a> for the verification rules.</p>
+<p>The search uses the owner-authenticated gateway and isolated preview worker. See <a href="adr/0021-wishlist-offer-discovery.html" class="xref page">ADR 0021</a> for the verification rules.</p>
+</div>
+<div class="paragraph">
+<p>When you add an item on the web from an eligible catalog, Haven queues the same search in the background. The detail shows progress and displays the saved results when you return. The result records when the offers were checked. Choosing one opens a fresh preview and asks you to confirm the same variant. Telegram intake and items saved before this release can use <strong>Najít další nabídky</strong>.</p>
+</div>
+<div class="paragraph">
+<p>When an incoming preview verifies the same GTIN as an existing, actively collected offer in another shop, Haven suggests attaching it to that item. You can choose a destination and confirm the variant in the attachment form. Previously saved offers become eligible after a successful collection verifies their GTIN.</p>
+</div>
+<div class="paragraph">
+<p>Schema 13 stores pending searches, leases and results. The guarded wishlist web playbook installs the matching code and recovery helpers. Use a schema-13-compatible backup and verify a fresh backup after the upgrade.</p>
 </div>
 </div>
 </div>
