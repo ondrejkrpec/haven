@@ -1,4 +1,4 @@
-import {CATEGORIES, money, dayKey, priceStats, priceHistory, comparison, remainingDays, visibleEntries,
+import {CATEGORIES, money, dayKey, priceStats, priceHistory, offerComparison, comparison, remainingDays, visibleEntries,
   RECENT_DAYS, signals, validURL,
   createEntry, updateEntry, recordPurchase, correctPurchase, voidPurchase,
   removeEntry, restoreEntry, resumeNotifications, inputMoney, parseMoney,
@@ -630,7 +630,7 @@ function renderPriceHistory(entry, now, period) {
     '<button type="button" class="button secondary" id="retry-history" data-action="retry-history" data-id="' + escape(entry.id) +
     '">Načíst znovu</button>';
   if (live && !entry.historyLoaded) return '<p class="chart-empty" role="status">Načítám cenovou historii…</p>';
-  const series = priceHistory(entry.priceHistories || [entry.observations], now, period);
+  const series = priceHistory(entry.priceHistories?.values() ?? [entry.observations], now, period);
   if (!series.daily.length) return '<p class="chart-empty">V tomto období zatím nemáme ověřenou cenu.</p>';
   const last = series.daily.at(-1), first = series.daily[0];
   return '<div class="price-history-layout"><div class="history-plot">' + chart(series) +
@@ -670,7 +670,6 @@ function renderOffers(entry) {
         data-id="${escape(entry.id)}" data-offer="${escape(offer.id)}" aria-label="Odebrat nabídku z ${shop}">Odebrat</button>` : ''}
     </li>`;
   }).join('') : '';
-  const best = entry.offers.find(offer => offer.id === entry.lowestOfferId && !offer.primary);
   return `<section class="detail-section" aria-labelledby="offers-title">
     <div class="section-title"><h3 id="offers-title">Nabídky v obchodech</h3>
       ${entry.state === 'active' ? `<div class="offer-actions">
@@ -680,8 +679,6 @@ function renderOffers(entry) {
           data-id="${escape(entry.id)}">Přidat nabídku</button></div>` : ''}
     </div>
     ${rows ? `<ul class="offer-list">${rows}</ul>` : ''}
-    ${best ? `<a class="button secondary" href="${escape(best.url)}" target="_blank" rel="noopener noreferrer">
-      Otevřít nejlevnější nabídku ${icon('external')}</a>` : ''}
     ${entry.state === 'active' ? renderOfferSearch(entry) : ''}
   </section>`;
 }
@@ -787,7 +784,7 @@ function renderPriceWatch(entry, now) {
   if (!live || entry.state !== 'active' || entry.removedAt || entry.priceWatchTarget === undefined) return '';
   const current = entry.offers.reduce((best, offer) => offer.current_price_cents == null ? best :
     Math.min(best, offer.current_price_cents), Infinity);
-  const history = priceHistory(entry.priceHistories || [entry.observations], now, 90);
+  const history = priceHistory(entry.priceHistories?.values() ?? [entry.observations], now, 90);
   const saved = entry.priceWatchTarget, busy = watchBusy != null;
   const saving = watchBusy === 'price', error = watchErrors.price || '';
   const suggested = Number.isFinite(current) && current > 1 ? Math.max(1, Math.floor(current * .93 / 100) * 100) : null;
@@ -925,31 +922,48 @@ function renderDetail() {
   const {current, change, stockChange} = signals(entry, now);
   const pending = entry.collection === 'pending' || refreshing.has(entry.id);
   const knownOnly = current != null && (pending || failedCheck(entry));
+  const multipleOffers = entry.state === 'active' && entry.offers?.length > 1;
+  const market = multipleOffers ? offerComparison(entry.offers, entry.priceHistories, now) : null;
+  const best = market?.best;
+  const alternative = best && !best.primary ? best : null;
+  const detailPrice = best?.current_price_cents ?? (multipleOffers ? stats.latest?.cents : current ?? stats.latest?.cents);
+  let priceLabel = (live && !entry.historyLoaded) || entry.offers?.length > 1 ? 'Cena v původním obchodě' : 'Aktuální cena';
+  if (best) priceLabel = `Nejnižší ověřená cena · ${shopName(best.url)}`;
+  else if (detailPrice != null && (knownOnly || current == null || multipleOffers)) priceLabel = 'Poslední známá cena';
   const failed = failedCheck(entry), id = escape(entry.id);
   const edit = `<button type="button" class="text-button" data-action="edit" data-id="${id}">${icon('edit')} Upravit</button>`;
-  const comparisonText = current != null && stats.percentage != null && Math.abs(stats.percentage) >= 0.05
-    ? `<p class="detail-reference">${escape(comparison(stats))} vůči 90dennímu průměru obchodu</p>` : '';
+  let comparisonText = '';
+  if (market?.average != null) {
+    const coverage = market.days === 1 ? 'den' : market.days < 5 ? 'dny' : 'dní';
+    comparisonText = `<p class="detail-reference">90denní průměr ${money(market.average)} · ${market.shops}
+      ${market.shops === 1 ? 'obchod' : market.shops < 5 ? 'obchody' : 'obchodů'} · ${market.days} ${coverage} s cenou</p>`;
+  } else if (!multipleOffers && current != null && stats.percentage != null && Math.abs(stats.percentage) >= 0.05) {
+    comparisonText = `<p class="detail-reference">${escape(comparison(stats))} vůči 90dennímu průměru obchodu</p>`;
+  }
   const watch = renderPriceWatch(entry, now);
   renderMarkup($('#detail-content'), `<div class="detail-nav">${back}${entry.removedAt ? '' : edit}</div>
     <div class="detail-product">${thumbnail(entry.image, {large:true})}<div>
       <h1 id="detail-title" tabindex="-1">${escape(entry.name)}</h1>
       <p class="context-label">${escape(shopName(entry.url))} · ${escape(entry.category)} · ${entry.mode === 'recurring' ? 'Opakovaně' : 'Jednorázově'}</p>
-      <div class="detail-price"><div><small>${knownOnly || current == null && stats.latest ? 'Poslední známá cena' :
-        entry.offers?.length > 1 ? 'Cena v původním obchodě' : 'Aktuální cena'}</small>
-        ${current != null || stats.latest ? `<strong>${money(current ?? stats.latest.cents)}</strong>` : '<span>Cena není k dispozici</span>'}</div>
+      <div class="detail-price"><div><small>${escape(priceLabel)}</small>
+        ${detailPrice != null ? `<strong>${money(detailPrice)}</strong>` : '<span>Cena není k dispozici</span>'}</div>
       </div>
-      <div class="product-signals">${change?.recent ? priceChange(change) : ''}${availability(entry, stockChange)}</div>
+      <div class="product-signals">${alternative ? availability(alternative)
+        : priceChange(change) + availability(entry, stockChange)}</div>
       ${comparisonText}
     </div></div>
-    ${failed ? '<p class="detail-status warning">Poslední kontrola se nepodařila. Zobrazený stav pochází z posledního úspěšného ověření.</p>' : ''}
+    ${failed ? `<p class="detail-status warning">${multipleOffers ? 'Poslední kontrola v původním obchodě se nepodařila.'
+      : 'Poslední kontrola se nepodařila. Zobrazený stav pochází z posledního úspěšného ověření.'}</p>` : ''}
     ${pending ? `<p class="detail-status">${live ? stats.latest || entry.checkedAt
-      ? 'Čeká na další ověření ceny a dostupnosti.'
+      ? multipleOffers ? 'Původní nabídka čeká na další ověření ceny a dostupnosti.' : 'Čeká na další ověření ceny a dostupnosti.'
       : 'Odkaz je uložený. Čeká na první ověření ceny a dostupnosti.' : 'Odkaz je uložený v ukázce.'}</p>` : ''}
     ${entry.collection === 'unsupported' ? '<p class="detail-status">Odkaz je uložený. Tento obchod Haven zatím neumí sledovat.</p>' : ''}
-    ${entry.collection === 'ok' && current != null ? '<p class="sr-only">Cena a dostupnost ověřeny.</p>' : ''}
+    ${!multipleOffers && entry.collection === 'ok' && current != null ? '<p class="sr-only">Cena ověřena.</p>' : ''}
     ${entry.state === 'purchased' && !entry.removedAt ? '<p class="detail-status">Tato položka už je koupená.</p>' : ''}
     <div class="detail-actions">
       <a class="button primary" id="open-shop" href="${escape(entry.url)}" target="_blank" rel="noopener noreferrer">Otevřít v obchodě ${icon('external')}</a>
+      ${alternative ? `<a class="button secondary" id="open-best-offer" href="${escape(alternative.url)}" target="_blank" rel="noopener noreferrer">
+        Otevřít nejlevnější nabídku ${icon('external')}</a>` : ''}
       ${entry.removedAt ? `<button type="button" class="button secondary" data-action="restore" data-id="${id}">${icon('restore')} Obnovit položku</button>` :
         (entry.state === 'active' ? `<button type="button" class="button secondary" data-action="purchase" data-id="${id}">${icon('bag')} Zapsat nákup</button>` : '')}
       ${watch ? `<a class="text-button jump-watch" href="#price-watch-title">${icon('bell')} ${entry.restockWatchEnabled !== undefined

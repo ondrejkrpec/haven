@@ -114,7 +114,8 @@ export async function detail(id) {
   ]);
   entry.purchases = purchases.map(p => ({...p, category:categoryNames[p.category] || 'Nezařazeno'}));
   entry.observations = observations;
-  entry.priceHistories = [observations, ...otherPrices];
+  entry.priceHistories = new Map([[entry.offers.find(offer => offer.primary)?.id ?? null, observations]]);
+  alternatives.forEach((offer, index) => entry.priceHistories.set(offer.id, otherPrices[index]));
   entry.historyLoaded=true;
   return entry;
 }

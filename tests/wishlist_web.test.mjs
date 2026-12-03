@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createEntry, priceStats, priceHistory, comparison, parseMoney, endOfDay, recordPurchase,
+import {createEntry, priceStats, priceHistory, offerComparison, comparison, parseMoney, endOfDay, recordPurchase,
   correctPurchase, voidPurchase, removeEntry, restoreEntry, resumeNotifications,
   remainingDays, visibleEntries, updateEntry, purchaseStatistics, statisticsPeriod,
   shiftStatisticsDate, money} from '../web/wishlist/model.mjs';
@@ -41,6 +41,23 @@ test('price trend weights shops equally and marks changes across measured segmen
     [['2026-11-13','2026-11-15'],['2026-11-18']]);
   assert.equal(result.average,11125);
   assert.equal(result.minimum,9000);
+});
+test('offer comparison uses currently verified prices and their shop histories', () => {
+  const primary = {id:'primary', primary:true, current_price_cents:20000};
+  const alternative = {id:'alternative', current_price_cents:18000};
+  const unavailable = {id:'unavailable', current_price_cents:null, last_price_cents:7000};
+  const histories = new Map([
+    ['unavailable', [{at:now, cents:7000}]],
+    ['alternative', [{at:now, cents:18000}]],
+    ['primary', [{at:'2026-11-16T08:00:00.000Z', cents:15000}, {at:now, cents:20000}]],
+  ]);
+  assert.deepEqual(offerComparison([primary, alternative, unavailable], histories, now),
+    {best:alternative, average:17000, shops:2, days:2});
+  assert.deepEqual(offerComparison([unavailable, alternative], histories, now),
+    {best:alternative, average:18000, shops:1, days:1});
+  assert.deepEqual(offerComparison([unavailable], histories, now),
+    {best:null, average:null, shops:0, days:0});
+  assert.equal(offerComparison([primary, {...alternative, current_price_cents:20000}], histories, now).best, primary);
 });
 test('Prague days end correctly in winter, summer and at clock changes', () => {
   assert.equal(endOfDay('2026-11-18'),'2026-11-18T22:59:59.999Z');
