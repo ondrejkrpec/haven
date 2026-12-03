@@ -99,6 +99,7 @@
     - prepare_capabilities
     - wishlist_dependencies
     - wishlist_web_domain
+    - wishlist_offer_search
 
 - name: Install the dependency lock used to verify the artifact
   ansible.builtin.copy:

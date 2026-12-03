@@ -81,7 +81,8 @@ class PreviewServer(PeerServer):
         if not self.reserve_host(host):
             return result | {"data": {"status": "retry_later"}}
         try:
-            outcome = await self.fetcher({"url": url, "adapter": adapter}, timeout=8, preview=True)
+            identity = {"identify": True} if host in CATALOGS else {}
+            outcome = await self.fetcher({"url": url, "adapter": adapter}, timeout=8, preview=True, **identity)
             delay = self.defer_host(host, outcome)
         finally:
             self.active_hosts.remove(host)
@@ -91,6 +92,8 @@ class PreviewServer(PeerServer):
             return result | {"data": {"status": "retry_later" if delay else "unavailable"}}
         offer = outcome["offer"]
         data = {"status": "ready", "name": offer["name"], "price": offer["price"], "availability": offer["availability"]}
+        if barcode := gtin_key(outcome.get("gtin")):
+            data["gtin"] = barcode
         if "variant_url" in outcome:
             data["variant_url"] = outcome["variant_url"]
         if picture := image_url(host, outcome.get("image_url")):

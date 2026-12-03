@@ -12,7 +12,7 @@ import secrets
 import socket
 import stat
 import struct
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Event, Thread
 import time
 from urllib.parse import urlsplit
 
@@ -105,6 +105,7 @@ class Application:
         self.preview_slots = BoundedSemaphore(2)
         self.category_slots = BoundedSemaphore(1)
         self.discovery_slots = BoundedSemaphore(1)
+        self.offer_search_wakeup = Event()
         self.image_slots = BoundedSemaphore(2)
         self.secret = secrets.token_bytes(32)
         self.host = urlsplit(config["origin"]).netloc
@@ -173,9 +174,23 @@ class Application:
         if not slots.acquire(blocking=False):
             return {"code": "ok", "data": {"status": "retry_later"}}
         try:
-            return self.preview_transport(endpoint, request, timeout=16 if category else 10)
+            result = self.preview_transport(endpoint, request, timeout=16 if category else 10)
+            data = result.get("data")
+            if not category and isinstance(data, dict) and (barcode := data.pop("gtin", None)):
+                self.lookup_duplicate(request, data, barcode)
+            return result
         finally:
             slots.release()
+
+    def lookup_duplicate(self, request, preview, barcode):
+        try:
+            result = self.transport(self.config, request | {
+                "operation": "web.duplicate_offer", "arguments": {
+                    "gtin": barcode, "url": preview.get("variant_url") or request["arguments"]["url"]}})
+            if result.get("code") == "ok" and (entries := result["data"]["entries"]):
+                preview["duplicates"] = entries
+        except (OSError, TimeoutError, ValueError, KeyError):
+            pass
 
     def find_offers(self, request):
         args = request.get("arguments")
@@ -200,6 +215,38 @@ class Application:
             return result
         finally:
             self.discovery_slots.release()
+
+    def search_pending_offer(self):
+        if not self.discovery_slots.acquire(blocking=False):
+            return
+        try:
+            request = {"protocol_version": 1, "request_id": secrets.token_hex(16)}
+            admission = self.transport(self.config, request | {"operation": "web.claim_offer_search", "arguments": {}})
+            if admission.get("code") != "ok":
+                return
+            job = admission["data"]
+            endpoint = self.config.get("preview")
+            result = {"status": "unsupported"}
+            if endpoint is not None:
+                try:
+                    reply = self.preview_transport(endpoint, request | {
+                        "operation": "web.find_offers", "arguments": job["source"]}, timeout=23)
+                    result = reply["data"] if reply.get("code") == "ok" else {"status": "unavailable"}
+                except (OSError, TimeoutError, ValueError, KeyError):
+                    result = {"status": "unavailable"}
+            completion = {key: job[key] for key in ("entry_id", "token")} | {"result": result}
+            self.transport(self.config, request | {"operation": "web.finish_offer_search", "arguments": completion})
+        finally:
+            self.discovery_slots.release()
+
+    def run_offer_search(self):
+        while True:
+            try:
+                self.search_pending_offer()
+            except (OSError, TimeoutError, ValueError, KeyError, TypeError):
+                print('{"service":"wishlist-web","code":"offer_search_retry_pending"}', flush=True)
+            self.offer_search_wakeup.wait(30)
+            self.offer_search_wakeup.clear()
 
     def photo(self, kind, photo_id):
         endpoint = self.config.get("preview")
@@ -293,6 +340,8 @@ class Application:
                 result = self.find_offers(request)
             elif request.get("operation") in OPERATIONS:
                 result = self.transport(self.config, request)
+                if request["operation"] == "web.add" and result.get("committed"):
+                    self.offer_search_wakeup.set()
             else:
                 return respond("403 Forbidden", {"code": "denied"})
             code = {"ok": "200 OK", "needs_clarification": "200 OK", "conflict": "409 Conflict",
@@ -327,7 +376,9 @@ def main(argv=None):
         listener = inherited_socket(config)
         # Serve's root-only Unix connection rewrites Host to localhost and
         # replaces the two trusted headers with the original HTTPS authority.
-        serve(Application(config), sockets=[listener], threads=4, connection_limit=32, channel_timeout=10,
+        application = Application(config)
+        Thread(target=application.run_offer_search, name="wishlist-offer-search", daemon=True).start()
+        serve(application, sockets=[listener], threads=4, connection_limit=32, channel_timeout=10,
               cleanup_interval=5, max_request_header_size=8192, max_request_body_size=16384,
               outbuf_high_watermark=131072, expose_tracebacks=False, clear_untrusted_proxy_headers=True,
               url_scheme="https", ident="", trusted_proxy="localhost", trusted_proxy_count=1,

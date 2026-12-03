@@ -9,6 +9,7 @@ import sqlite3
 MULTI_OFFER_SCHEMA = 10
 PRICE_WATCH_SCHEMA = 11
 RESTOCK_WATCH_SCHEMA = 12
+OFFER_SEARCH_SCHEMA = 13
 
 # Execute statements individually: executescript can commit an open transaction.
 MIGRATIONS = ((
@@ -205,6 +206,16 @@ MIGRATIONS = ((
     "CREATE INDEX price_alerts_owner ON price_alerts (owner_id, id DESC)",
     "CREATE INDEX price_alerts_unread ON price_alerts (owner_id) WHERE read_at IS NULL",
     "CREATE INDEX price_alerts_telegram ON price_alerts (owner_id, telegram_state, id)",
+), (
+    "ALTER TABLE offers ADD COLUMN verified_gtin TEXT",
+    """CREATE INDEX offers_verified_gtin ON offers (owner_id, verified_gtin)
+        WHERE disabled_at IS NULL AND verified_gtin IS NOT NULL""",
+    """CREATE TABLE offer_search_jobs (
+        entry_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, next_attempt_at TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0, token TEXT, entry_version INTEGER, source_sku TEXT, result TEXT,
+        FOREIGN KEY (entry_id, owner_id) REFERENCES entries (entry_id, owner_id))""",
+    """CREATE INDEX offer_search_pending ON offer_search_jobs (owner_id, next_attempt_at)
+        WHERE result IS NULL""",
 ))
 
 
@@ -217,6 +228,7 @@ class Store:
             self.multiple_offers = len(MIGRATIONS) >= MULTI_OFFER_SCHEMA
             self.price_watch = len(MIGRATIONS) >= PRICE_WATCH_SCHEMA
             self.restock_watch = len(MIGRATIONS) >= RESTOCK_WATCH_SCHEMA
+            self.offer_search = len(MIGRATIONS) >= OFFER_SEARCH_SCHEMA
             initial_version = self.db.execute("PRAGMA user_version").fetchone()[0]
             rebuild = self.multiple_offers and initial_version < MULTI_OFFER_SCHEMA
             # Rebuild the parent table without deleting or rebinding its dependent rows.

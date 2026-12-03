@@ -96,6 +96,7 @@ let eventFilter = '', detailError = null, editorReturn = null, formBusy = false,
 let listPhotoWait;
 let editorInitialValues;
 let previewTimer, previewRequest, suggestedName = '', suggestedCategory = '';
+let duplicatePreview = null;
 const pendingActions = new Map(), refreshing = new Set();
 let toastReturn, highlightedId, highlightTimer;
 let watchDraft = null, watchView = null, watchErrors = {}, watchRequests = {}, watchBusy = null;
@@ -694,6 +695,7 @@ function offerSearchMessage(search, shown) {
   }
   return {
     loading:'Hledám stejnou variantu v dalších obchodech…',
+    queued:'Stejnou variantu hledám na pozadí. Výsledek se zobrazí tady.',
     unsupported:'Pro původní obchod není vyhledávání dostupné. Nabídku můžeš přidat ručně.',
     no_identity:'Původní varianta nemá ověřený EAN. Nabídku můžeš přidat ručně.',
     source_changed:'Původní odkaz už neodpovídá sledované variantě.',
@@ -706,9 +708,10 @@ function offerSearchMessage(search, shown) {
 }
 
 function renderOfferSearch(entry) {
-  if (!offerSearch) return '';
+  const search = offerSearch ?? entry.automaticOffers;
+  if (!search) return '';
   const existing = new Set(entry.offers.map(offer => shopName(offer.url)));
-  const results = (offerSearch.offers || []).map((offer, index) => {
+  const results = (search.offers || []).map((offer, index) => {
     const shop = shopName(offer.url);
     if (existing.has(shop)) return '';
     return `<li class="offer-row">
@@ -719,7 +722,8 @@ function renderOfferSearch(entry) {
         data-offer="${index}" aria-label="Přidat nabídku z ${escape(shop)}">Přidat</button>
     </li>`;
   }).join('');
-  return `<div class="offer-search-results"><p class="offer-search-status">${offerSearchMessage(offerSearch, Boolean(results))}</p>
+  const checked = search.checked_at && results ? ` · Kontrola ${date(search.checked_at)}` : '';
+  return `<div class="offer-search-results"><p class="offer-search-status">${offerSearchMessage(search, Boolean(results))}${escape(checked)}</p>
     ${results ? `<ul class="offer-list" aria-label="Ověřené nabídky">${results}</ul>` : ''}</div>`;
 }
 
@@ -1054,6 +1058,7 @@ const previewPanel = `<p class="sr-only" id="preview-announcement" role="status"
   <p id="preview-message"></p>
   <label class="form-field" id="preview-size-field" hidden><span>Velikost</span><select id="preview-size"></select></label>
   <div id="preview-product" class="preview-product" hidden></div>
+  <div id="preview-duplicates" hidden></div>
   <button type="button" class="text-button" id="preview-action" hidden></button>
 </section>`;
 
@@ -1096,6 +1101,12 @@ function showPreview(status, message, product = null, variants = []) {
   const panel = $('#product-preview'), content = $('#preview-product'), action = $('#preview-action');
   const focusedAction = document.activeElement === action;
   const alternative = formAction === 'add-offer';
+  const duplicates = $('#preview-duplicates');
+  duplicatePreview = !alternative && product?.duplicates?.length ? product : null;
+  duplicates.hidden = !duplicatePreview;
+  duplicates.innerHTML = duplicatePreview ? `<p>Stejná varianta už je ve wishlistu.</p><div class="form-actions">
+    ${product.duplicates.map(({entry_id, label, shop_host}) => `<button type="button" class="text-button"
+      data-action="attach-duplicate" data-id="${escape(entry_id)}">Připojit k ${escape(label || product.name)} · ${escape(shop_host)}</button>`).join('')}</div>` : '';
   const canSave = status === 'ready' || (!alternative && ['unsupported', 'retry_later', 'unavailable', 'manual'].includes(status));
   const extra = $('#editor-fields .extra-fields'), submit = $('#editor-submit');
   panel.hidden = !status;
@@ -1188,7 +1199,7 @@ function schedulePreview(input, delay = 450) {
         const title = alternative ? result.name : shortProductName(result.name);
         if (!alternative && !name.value.trim()) name.value = suggestedName = title;
         if (result.variant_url) input.value = result.variant_url;
-        showPreview('ready', 'Náhled je připravený.', {...result, photo, name: title, shop:shopName(url)});
+        showPreview('ready', 'Náhled je připravený.', {...result, photo, name: title, shop:shopName(url), url:input.value});
         if (offerCategory) {
           const label = Object.hasOwn(api.categoryNames, code) && api.categoryNames[code];
           if (label) category.value = suggestedCategory = label;
@@ -1211,6 +1222,30 @@ function schedulePreview(input, delay = 450) {
       if (previewRequest === controller) previewRequest = null;
     }
   }, delay);
+}
+
+async function openDuplicateOffer(button) {
+  const preview = duplicatePreview;
+  const id = button.dataset.id;
+  if (formBusy || formAction !== 'add' || !preview?.duplicates.some(entry => entry.entry_id === id)) return;
+  button.disabled = true;
+  try {
+    const {data} = await api.command('get', {entry_id:id});
+    if (!$('#editor').open || preview !== duplicatePreview || formBusy) return;
+    const entry = api.toUI(data.entry);
+    if (entry.state !== 'active' || entry.offers.some(offer => shopName(offer.url) === shopName(preview.url))) {
+      toast('Nabídku už k této položce nelze připojit.');
+      return;
+    }
+    const index = state.entries.findIndex(item => item.id === entry.id);
+    if (index < 0) state.entries.push(entry);
+    else state.entries[index] = {...state.entries[index], version:entry.version, name:entry.name};
+    openEditor('add-offer', id, null, preview);
+  } catch (error) {
+    if (preview === duplicatePreview && $('#editor').open) toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function openEditor(action, id = null, purchaseId = null, found = null) {
@@ -1237,7 +1272,7 @@ function openEditor(action, id = null, purchaseId = null, found = null) {
           <span>Je to stejná varianta produktu.</span></label>
         <p class="field-error" id="field-error-same_variant" hidden></p>
       </div>`;
-    if (found) showPreview('ready', 'Ověřená nabídka.', {...found, shop:shopName(found.url)});
+    if (found && !found.recheck) showPreview('ready', 'Ověřená nabídka.', {...found, shop:shopName(found.url)});
     else showPreview('', '');
   } else if (['purchase','correct'].includes(action)) {
     const p = entry.purchases.find(p=>String(p.id)===String(purchaseId));
@@ -1277,8 +1312,9 @@ function openEditor(action, id = null, purchaseId = null, found = null) {
   editorInitialValues = editorValues();
   if (!$('#editor').open) $('#editor').showModal();
   const initialFocus = matchMedia('(pointer: coarse)').matches ? '#editor-title' :
-    found ? '#field-same_variant' : '#editor-fields input:not([readonly])';
+    found && !found.recheck ? '#field-same_variant' : '#editor-fields input:not([readonly])';
   $(initialFocus)?.focus({preventScroll:true});
+  if (found?.recheck) schedulePreview($('#field-url'), 0);
 }
 function editorValues() {
   return JSON.stringify([...new FormData($('#editor-form'))]);
@@ -1383,9 +1419,11 @@ function action(button){
   if(kind==='detail'){openDetail(id);return;}
   if(kind==='retry-history'){loadDetail(id);return;}
   if(live && kind==='find-offers'){findOffers(id);return;}
+  if(live && kind==='attach-duplicate'){openDuplicateOffer(button);return;}
   if(live && kind==='pick-found-offer'){
-    const found = offerSearch?.offers?.[Number(button.dataset.offer)];
-    if (found && selected === id) openEditor('add-offer', id, null, found);
+    const search = offerSearch ?? entryById(id)?.automaticOffers;
+    const found = search?.offers?.[Number(button.dataset.offer)];
+    if (found && selected === id) openEditor('add-offer', id, null, {...found, recheck:Boolean(search.checked_at)});
     return;
   }
   if(live && kind==='add-offer'){openEditor(kind,id);return;}
@@ -1573,7 +1611,7 @@ async function loadLive() {
       ...entry, historyLoaded:true,
       observations:detail.observations, priceHistories:detail.priceHistories, purchases:detail.purchases,
       offers:detail.offers, lowestOfferId:detail.lowestOfferId, priceWatchTarget:detail.priceWatchTarget,
-      restockWatchEnabled:detail.restockWatchEnabled,
+      restockWatchEnabled:detail.restockWatchEnabled, automaticOffers:detail.automaticOffers,
     } : entry);
   }
   state = {version:1,entries};
@@ -1615,7 +1653,7 @@ async function submitLiveForm(data) {
     pollRefresh(result.entry_id, saved.last_attempt_at).catch(error=>toast(error.message));
   }
   if(operation==='add_offer') pollOffer(result.entry_id, result.data.offer_id).catch(error=>toast(error.message));
-  return operation === 'add' ? result.entry_id : null;
+  return operation === 'add' || (operation === 'add_offer' && selected !== result.entry_id) ? result.entry_id : null;
 }
 async function liveAction(button) {
   const id=button.dataset.id,kind=button.dataset.action,entry=entryById(id);

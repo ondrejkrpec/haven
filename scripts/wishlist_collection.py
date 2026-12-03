@@ -9,8 +9,9 @@ from uuid import uuid4
 
 from scripts import wishlist_alza_history as alza_history
 from scripts import wishlist_price_watch as price_watch
+from scripts.wishlist_discovery import CATALOGS
 from scripts.wishlist_domain import canonical, digest, instant, stamp
-from scripts.wishlist_extract import AVAILABILITY, amount
+from scripts.wishlist_extract import AVAILABILITY, amount, gtin_key
 
 from scripts.wishlist_media import image_url
 
@@ -32,7 +33,7 @@ REASONS = frozenset({
 
 def validate_result(result, *, shop=None):
     keys = {"status", "reason", "http_status", "retry_after"}
-    if (not isinstance(result, dict) or not keys <= set(result) or set(result) - keys - {"offer", "image_url", "history"}
+    if (not isinstance(result, dict) or not keys <= set(result) or set(result) - keys - {"offer", "image_url", "history", "gtin"}
             or result["status"] not in ("ok", "blocked", "unsupported", "failed")
             or result["reason"] not in REASONS
             or (result["http_status"] is not None and (type(result["http_status"]) is not int
@@ -40,11 +41,13 @@ def validate_result(result, *, shop=None):
             or type(result["retry_after"]) is not int or not 0 <= result["retry_after"] <= 31536000):
         raise ValueError("collection_result")
     if result["status"] != "ok":
-        if {"offer", "image_url", "history"} & result.keys() or result["reason"] in {"structured_offer_candidate", "source_out_of_stock"}:
+        if {"offer", "image_url", "history", "gtin"} & result.keys() or result["reason"] in {"structured_offer_candidate", "source_out_of_stock"}:
             raise ValueError("collection_failed_offer")
         return
     if "image_url" in result and shop is not None and not image_url(shop, result["image_url"]):
         raise ValueError("collection_image")
+    if "gtin" in result and (not gtin_key(result["gtin"]) or (shop is not None and shop not in CATALOGS)):
+        raise ValueError("collection_identity")
     offer = result.get("offer")
     has_history = "history" in result
     if (result["http_status"] != 200 or result["reason"] not in {"structured_offer_candidate", "source_out_of_stock"}
@@ -198,8 +201,7 @@ class Collection:
                 db.execute("UPDATE collection_jobs SET status='discarded', completed_at=? WHERE job_id=?",
                            (current, row["job_id"]))
             return {"protocol_version": 1, "code": "stale"}
-        if "image_url" in result and not image_url(offer["shop_host"], result["image_url"]):
-            raise ValueError("collection_image")
+        validate_result(result, shop=offer["shop_host"])
         if result["status"] == "ok":
             candidate = result["offer"]
             imported = row["adapter"] == alza_history.ADAPTER
@@ -216,6 +218,9 @@ class Collection:
                     pinned_currency is not None and candidate["price"] is not None and candidate["currency"] != pinned_currency)):
                 result = {"status": "failed", "reason": "offer_unverified", "http_status": 200, "retry_after": 0}
             else:
+                if self.domain.store.offer_search:
+                    db.execute("UPDATE offers SET verified_gtin=? WHERE offer_id=?",
+                               (gtin_key(result.get("gtin")), row["offer_id"]))
                 # Retain the last verified stock state independently of price
                 # history and compactable worker payloads, in this transaction.
                 if imported:

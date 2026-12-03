@@ -13,7 +13,8 @@ import sqlite3
 from uuid import uuid4
 
 from scripts import wishlist_alza_history as alza_history, wishlist_price_watch as price_watch
-from scripts.wishlist_collection import ADAPTERS, pinned_variant
+from scripts import wishlist_offer_search as offer_search
+from scripts.wishlist_collection import ADAPTERS
 from scripts.wishlist_contract import CATEGORIES, COMMAND_VALIDATOR
 from scripts.wishlist_domain import canonical, digest, instant, source_host, stamp
 from scripts.wishlist_price_watch import cents
@@ -22,7 +23,6 @@ from scripts.wishlist_socket import PeerServer
 ENTRY = re.compile(r"wi_[a-f0-9]{32}\Z")
 OFFER = re.compile(r"wo_[a-f0-9]{32}\Z")
 REQUEST = re.compile(r"[a-f0-9]{32}\Z")
-MAX_ALTERNATIVES = 5
 STATISTICS_ENTRIES = 10000
 STATISTICS_PURCHASES = 128000
 STATISTICS_PAGE_SIZE = 20
@@ -356,6 +356,15 @@ class WebApplication:
             with self.domain.store.transaction() as db:
                 if read:
                     return self.read(db, request_id, operation, args)
+                if self.domain.store.offer_search:
+                    if operation == "claim_offer_search" and not args:
+                        job = offer_search.claim(self.domain, db, self.domain.clock())
+                        return self.domain.response(request_id, "ok" if job else "idle", data=job)
+                    if operation == "finish_offer_search":
+                        return self.domain.response(request_id, offer_search.finish(self.domain, db, args, self.domain.clock()))
+                    if operation == "duplicate_offer":
+                        return self.domain.response(request_id, "ok", data={
+                            "entries": offer_search.duplicates(db, self.domain.owner_id, args)})
                 if operation == "read_notification" and self.domain.store.price_watch:
                     marked = price_watch.mark_read(db, self.domain.owner_id, args, self.domain.clock())
                     return self.domain.response(request_id, "ok" if marked else "not_found")
@@ -423,19 +432,17 @@ class WebApplication:
                 projected["price_watch_target_cents"] = price_watch.target(db, self.domain.owner_id, entry["entry_id"])
             if self.domain.store.restock_watch:
                 projected["restock_watch_enabled"] = price_watch.restock_enabled(db, self.domain.owner_id, entry["entry_id"])
+            if self.domain.store.offer_search and entry["state"] == "active":
+                result = offer_search.status(db, self.domain.owner_id, entry["entry_id"])
+                if result is not None:
+                    projected["automatic_offers"] = result
             data = {"entry": projected}
         else:
             data = self.page(db, operation, entry, args)
         return self.domain.response(request_id, "ok", data=data)
 
     def offer_search_source(self, db, request_id, entry):
-        shops = [row[0] for row in db.execute("""SELECT shop_host FROM offers
-            WHERE entry_id=? AND owner_id=? AND disabled_at IS NULL""", (entry["entry_id"], self.domain.owner_id))]
-        if len(shops) > MAX_ALTERNATIVES:
-            return self.domain.response(request_id, "ok", data={"status": "limit"})
-        sku, _, _ = pinned_variant(db, entry["offer_id"])
-        return self.domain.response(request_id, "ok", data={"url": entry["url"], "existing_shops": shops,
-                                                            "sku": sku, "entry_version": entry["version"]})
+        return self.domain.response(request_id, "ok", data=offer_search.source(db, self.domain.owner_id, entry))
 
     def change(self, db, request_id, operation, args):
         mapping = {"add": "add", "update": "update", "purchase": "record_purchase", "remove": "remove", "restore": "restore", "unmute": "resume"}
@@ -449,7 +456,10 @@ class WebApplication:
                 fields = args.get("details", {}) if operation == "add" else args["patch"]
                 if set(fields) - {"label", "category", "purchase_mode", "note"}:
                     raise ValueError("legacy_fields")
-            result = self.domain._command(db, request_id, command["operation"], args, self.domain.clock())
+            now = self.domain.clock()
+            result = self.domain._command(db, request_id, command["operation"], args, now)
+            if operation == "add" and result["committed"] and self.domain.store.offer_search:
+                offer_search.enqueue(db, self.domain.owner_id, result["data"]["entry"], now)
         else:
             allowed = {"refresh": set(), "correct_purchase": {"purchase_id", "unit_price", "quantity", "purchase_date"},
                        "void_purchase": {"purchase_id"}, "set_price_watch": {"target_cents"},
@@ -509,7 +519,7 @@ class WebApplication:
                 AND disabled_at IS NULL""", scope).fetchall()
             if any(row["shop_host"] == host for row in active):
                 return self.domain.response(request_id, "offer_exists")
-            if len(active) > MAX_ALTERNATIVES:
+            if len(active) > offer_search.MAX_ALTERNATIVES:
                 return self.domain.response(request_id, "offer_limit")
             fingerprint = hashlib.sha256(url.encode()).hexdigest()
             row = db.execute("""SELECT offer_id FROM offers WHERE entry_id=? AND owner_id=? AND url_sha256=?

@@ -113,6 +113,45 @@ class GatewayTests(unittest.TestCase):
         self.app.transport.assert_called_once_with(self.app.config, direct)
         self.app.preview_transport.assert_called_once_with(endpoint, request | {"arguments": source}, timeout=23)
 
+    def test_background_search_uses_internal_admission_and_keeps_operations_out_of_http(self):
+        self.bootstrap()
+        endpoint = {"socket": "/run/test-preview/request.sock", "service_uid": 1200}
+        self.app.config["preview"] = endpoint
+        source = {"url": "https://www.momenti.cz/synthetic/", "sku": "SYNTHETIC", "existing_shops": ["www.momenti.cz"]}
+        identity = {"entry_id": "wi_" + "a" * 32, "token": "b" * 32}
+        result = {"status": "no_identity"}
+        self.app.transport = Mock(side_effect=[{"code": "ok", "data": identity | {"source": source}}, {"code": "ok"}])
+        self.app.preview_transport = Mock(return_value={"code": "ok", "data": result})
+        headers = {"HTTP_ORIGIN": "https://haven.example.ts.net", "HTTP_X_CSRF_TOKEN": self.csrf}
+        for operation in ("web.claim_offer_search", "web.finish_offer_search", "web.duplicate_offer"):
+            self.assertEqual(self.call("/api/command", method="POST", payload={"operation": operation},
+                                       headers=headers)["status"], "403 Forbidden")
+        self.app.transport.assert_not_called()
+        self.app.search_pending_offer()
+        requests = [call.args[1] for call in self.app.transport.call_args_list]
+        self.assertEqual([request["operation"] for request in requests], ["web.claim_offer_search", "web.finish_offer_search"])
+        self.assertEqual(requests[1]["arguments"], identity | {"result": result})
+        self.assertEqual(self.app.preview_transport.call_args.args[1]["arguments"], source)
+
+    def test_verified_preview_can_suggest_an_existing_entry_without_exposing_gtin(self):
+        self.bootstrap()
+        self.app.config["preview"] = {"socket": "/run/test-preview/request.sock", "service_uid": 1200}
+        barcode = "05711173337859"
+        resolved = "https://www.fabini.cz/products/synthetic?variant=123"
+        suggestion = {"entry_id": "wi_" + "a" * 32, "label": "Synthetic", "shop_host": "www.momenti.cz"}
+        self.app.preview_transport = Mock(return_value={"code": "ok", "data": {
+            "status": "ready", "variant_url": resolved, "gtin": barcode}})
+        self.app.transport = Mock(return_value={"code": "ok", "data": {"entries": [suggestion]}})
+        request = {"protocol_version": 1, "request_id": "a" * 32, "operation": "web.preview",
+                   "arguments": {"url": "https://www.fabini.cz/products/synthetic"}}
+        headers = {"HTTP_ORIGIN": "https://haven.example.ts.net", "HTTP_X_CSRF_TOKEN": self.csrf}
+        response = self.call("/api/command", method="POST", payload=request, headers=headers)
+        self.assertEqual(response["status"], "200 OK")
+        self.assertEqual(json.loads(response["body"])["data"], {
+            "status": "ready", "variant_url": resolved, "duplicates": [suggestion]})
+        self.app.transport.assert_called_once_with(self.app.config, request | {
+            "operation": "web.duplicate_offer", "arguments": {"url": resolved, "gtin": barcode}})
+
     def test_cookie_is_secure_scoped_and_httponly_and_csrf_requires_origin(self):
         response = self.bootstrap()
         cookie = response["headers"]["Set-Cookie"]
