@@ -71,6 +71,7 @@ export function comparison(stats) {
 export function priceHistory(histories, at, days) {
   const end = dayKey(at), start = dayShift(end, 1 - days);
   const combined = new Map();
+  let shops = 0;
   for (const history of histories) {
     const shopDays = new Map();
     for (const {at: measured, cents} of history) {
@@ -83,6 +84,7 @@ export function priceHistory(histories, at, days) {
       shop.count++;
       shopDays.set(date, shop);
     }
+    if (shopDays.size) shops++;
     for (const [date, shop] of shopDays) {
       const day = combined.get(date) || {date, minimum:shop.minimum, sum:0, shops:0};
       day.minimum = Math.min(day.minimum, shop.minimum);
@@ -106,10 +108,17 @@ export function priceHistory(histories, at, days) {
     previous = day;
   }
   return {
-    daily, segments,
+    daily, segments, shops,
     minimum: daily.length ? daily.reduce((lowest, day) => Math.min(lowest, day.minimum), Infinity) : null,
     average: daily.length ? Math.round([...combined.values()].reduce((sum, day) => sum + day.sum / day.shops, 0) / daily.length) : null,
   };
+}
+export function offerComparison(offers, histories, at) {
+  const priced = offers.filter(offer => offer.current_price_cents != null);
+  const best = priced.reduce((lowest, offer) =>
+    lowest == null || offer.current_price_cents < lowest.current_price_cents ? offer : lowest, null);
+  const history = priceHistory(priced.map(offer => histories?.get(offer.id) ?? []), at, 90);
+  return {best, average:history.average, shops:history.shops, days:history.daily.length};
 }
 export function remainingDays(entry, now = new Date()) {
   return entry.mutedUntil ? Math.max(0, Math.ceil((Date.parse(entry.mutedUntil) - now.getTime()) / 86400000)) : 0;
