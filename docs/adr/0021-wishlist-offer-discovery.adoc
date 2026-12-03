@@ -10,4 +10,12 @@ The worker reads only the named shops' search endpoints, using the existing chec
 
 When a catalog returns no links for the GTIN, the existing isolated language service may propose one query from the public product title. That service has no tools and the worker limits the query to words present in the title. Shop restrictions, variant identity, price and availability are determined independently of the model.
 
-The search has no persistent state or schedule. One request may run at a time, and the worker honors the affected shops' retry windows. The worker counts the catalogs it could check so the web page can flag incomplete results.
+The manual search runs on request. The worker allows one search at a time, honors the affected shops' retry windows and counts the catalogs it could check so the web page can flag incomplete results.
+
+== Automatic search after web intake
+
+Schema 13 queues a search for a new web entry from an eligible catalog in the same transaction that saves the entry. The web gateway claims one owner-scoped job at a time on its existing authenticated domain socket. It shares the discovery limit with the manual web request and sends only the existing URL, SKU and shop scope to the preview worker. The domain binds completion to the current lease, entry version and original SKU. It stores bounded suggestions for later visits. The browser requests a fresh preview and requires variant confirmation before attaching a stored suggestion.
+
+Expiry and transient failures can retry within a fixed attempt limit. Existing items and Telegram intake can still use the manual search. The change needs schema-13-compatible recovery helpers and the guarded online web deployment.
+
+The regular collector saves a validated GTIN for an exact catalog variant only after accepting the scheduled result. When a new web preview verifies the same GTIN, the gateway can ask the same owner-scoped domain for active entries without an offer from the incoming shop. Only suggestions cross the browser boundary. The owner chooses the destination and confirms the same variant through the existing version-checked attachment operation. Existing offers acquire verified identities through their next successful normal collection.

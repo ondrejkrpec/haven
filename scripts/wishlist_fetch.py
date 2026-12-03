@@ -383,7 +383,9 @@ def main():
                 or hashlib.sha256(request["url"].encode()).hexdigest() != request["job"]["url_sha256"]):
             raise ValueError("fetch_job")
         else:
-            result = fetch(request["url"], request["job"]["adapter"])
+            from scripts.wishlist_discovery import CATALOGS
+            result = fetch(request["url"], request["job"]["adapter"],
+                           identify=source_host(request["url"]) in CATALOGS)
     except Exception:
         result = failure("invalid_document")
     print(json.dumps(result, ensure_ascii=True))

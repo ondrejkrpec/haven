@@ -51,7 +51,7 @@ class WebDomainTests(unittest.TestCase):
     def get(self, entry):
         return self.call("get", {"entry_id": entry["entry_id"]})["data"]["entry"]
 
-    def observe(self, price="1000.00", availability="in_stock", *, failed=False):
+    def observe(self, price="1000.00", availability="in_stock", *, failed=False, gtin=None):
         collection = Collection(self.domain)
         admitted = collection.handle({"protocol_version": 1, "operation": "collection.claim", "claim_id": uuid4().hex})
         self.assertEqual(admitted["code"], "ok", admitted)
@@ -60,8 +60,72 @@ class WebDomainTests(unittest.TestCase):
                   "price": price, "currency": "CZK" if price else None, "availability": availability, "conditions_verification": "not_verified"}}
         if failed:
             result = {"status": "failed", "reason": "network_failed", "http_status": None, "retry_after": 0}
+        if gtin:
+            result["gtin"] = gtin
         self.assertEqual(collection.handle({"protocol_version": 1, "operation": "collection.complete",
                                             "job": admitted["job"], "result": result})["code"], "ok")
+
+    def test_duplicates_require_verified_gtin_and_an_unattached_shop(self):
+        entry = self.add()
+        details = {"url": "https://www.ifantazie.cz/synthetic/", "gtin": "5711173337859"}
+        self.assertEqual(self.call("duplicate_offer", details)["data"]["entries"], [])
+        self.observe(gtin=details["gtin"])
+        self.assertEqual(self.call("duplicate_offer", details | {"gtin": "5711173337858"})["code"], "invalid_request")
+        self.assertEqual(self.call("duplicate_offer", details | {"url": entry["url"]})["data"]["entries"], [])
+        result = self.call("duplicate_offer", details | {"gtin": "05711173337859"})["data"]["entries"]
+        self.assertEqual([match["entry_id"] for match in result], [entry["entry_id"]])
+        self.assertTrue(self.change("add_offer", entry, url=details["url"], same_variant=True)["committed"])
+        self.assertEqual(self.call("duplicate_offer", details)["data"]["entries"], [])
+        self.assertTrue(self.change("remove", self.get(entry))["committed"])
+        other_shop = details | {"url": "https://www.fabini.cz/products/synthetic"}
+        self.assertEqual(self.call("duplicate_offer", other_shop)["data"]["entries"], [])
+
+    def test_background_search_replays_intake_and_preserves_suggestions_across_restart(self):
+        args = {"url": "https://www.momenti.cz/synthetic/"}
+        request_id = uuid4().hex
+        added = self.call("add", args, request_id)
+        self.assertEqual(self.call("add", args, request_id), added)
+        entry = added["data"]["entry"]
+        self.assertEqual(self.get(entry)["automatic_offers"], {"status": "queued"})
+        self.assertEqual(self.call("claim_offer_search", {})["code"], "idle")
+        self.observe()
+        job = self.call("claim_offer_search", {})["data"]
+        self.assertEqual(job["entry_id"], entry["entry_id"])
+        self.assertEqual(job["source"], args | {"sku": "SYNTHETIC-1", "existing_shops": ["www.momenti.cz"]})
+        self.assertEqual(self.call("claim_offer_search", {})["code"], "idle")
+        match = {"url": "https://www.ifantazie.cz/synthetic/", "name": "Synthetic", "price": "250.00",
+                 "availability": "in_stock"}
+        result = {"status": "ready", "offers": [match], "checked_shops": 2, "total_shops": 3}
+        finish = {key: job[key] for key in ("entry_id", "token")} | {"result": result}
+        wrong_shop = finish | {"result": result | {"offers": [match | {"url": args["url"]}]}}
+        self.assertEqual(self.call("finish_offer_search", wrong_shop)["code"], "invalid_request")
+        self.assertEqual(self.call("finish_offer_search", finish)["code"], "ok")
+        self.assertEqual(self.call("finish_offer_search", finish)["code"], "stale")
+        self.domain.close()
+        self.domain = Wishlist(self.path, bot_id=BOT, owner_id=OWNER, web_enabled=True, clock=lambda: self.now)
+        self.application = WebApplication(self.domain)
+        restored = self.get(entry)
+        self.assertEqual(restored["automatic_offers"]["offers"], [match])
+        self.assertEqual(len(restored["offers"]), 1)
+
+    def test_slow_background_search_can_be_reclaimed_and_cannot_overwrite_a_newer_entry(self):
+        entry = self.add()
+        self.now += timedelta(seconds=31)
+        first = self.call("claim_offer_search", {})["data"]
+        self.now += timedelta(seconds=61)
+        second = self.call("claim_offer_search", {})["data"]
+        result = {"status": "ready", "offers": [], "checked_shops": 3, "total_shops": 3}
+        args = {"entry_id": entry["entry_id"], "token": first["token"], "result": result}
+        self.assertEqual(self.call("finish_offer_search", args)["code"], "stale")
+        self.assertTrue(self.change("update", entry, patch={"label": "Updated"})["committed"])
+        self.assertEqual(self.call("finish_offer_search", args | {"token": second["token"]})["code"], "ok")
+        self.assertEqual(self.get(entry)["automatic_offers"], {"status": "queued"})
+        self.assertEqual(self.call("claim_offer_search", {})["code"], "idle")
+        self.now += timedelta(minutes=2)
+        third = self.call("claim_offer_search", {})["data"]
+        self.assertTrue(self.change("remove", self.get(entry))["committed"])
+        self.assertEqual(self.call("finish_offer_search", args | {"token": third["token"]})["code"], "stale")
+        self.assertNotIn("automatic_offers", self.get(entry))
 
     def test_price_watch_crosses_once_and_rearms_only_after_verified_rebound(self):
         entry = self.add()
@@ -849,9 +913,10 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
                 self.assertEqual(dict(db.execute("SELECT * FROM offers").fetchone()),
-                                 offer | {"is_primary": 1, "disabled_at": None})
+                                 offer | {"is_primary": 1, "disabled_at": None, "verified_gtin": None})
                 self.assertEqual(dict(db.execute("SELECT * FROM collection_jobs").fetchone()), job)
                 self.assertEqual(dict(db.execute("SELECT * FROM observations").fetchone()), observation)
+                self.assertEqual(db.execute("SELECT count(*) FROM offer_search_jobs").fetchone()[0], 0)
                 self.assertEqual(db.execute("SELECT count(*) FROM price_watches").fetchone()[0], 0)
                 self.assertEqual(db.execute("SELECT count(*) FROM price_alerts").fetchone()[0], 0)
             finally:
