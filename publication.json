@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "source_revision": "ce0631a714aaad82207611ae9531f1d1e1f8d721",
-  "checked_at_utc": "2026-12-04T13:43:24.616508+00:00",
+  "source_revision": "7ce7f20a5d44970abb7470243673e693793580be",
+  "checked_at_utc": "2026-12-04T15:01:31.033781+00:00",
   "files": [
     {
       "path": "_/css/site.css",
@@ -229,7 +229,7 @@
     },
     {
       "path": "haven/adr/0020-wishlist-price-watch.html",
-      "sha256": "2d4e11593e42f0ff62b068ce81f736d00fd2978f86409d02b29e1aa0f1c42165"
+      "sha256": "d31e90a2a4007891988dd2954fa4bb1f5772a8e2b8b76da72fafbf4ec43cd5a9"
     },
     {
       "path": "haven/adr/0021-wishlist-offer-discovery.html",
@@ -389,7 +389,7 @@
     },
     {
       "path": "haven/wishlist-web.html",
-      "sha256": "7f6251b99be41e30ead8e74e8049b122c03bd4511bae6ad8afccdb3a41a51c1c"
+      "sha256": "fd5a63be7c45fca1e493610c58ea13b95834dfde21caebcd7ec5297671d9dcda"
     },
     {
       "path": "index.html",
