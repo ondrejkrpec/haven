@@ -345,7 +345,7 @@ class Wishlist:
             if details.get(key) is not None and not details[key].strip():
                 raise ValueError("Blank entry detail")
 
-    def _list(self, db, request_id, args):
+    def _list(self, db, request_id, args, *, project=None):
         state, purpose, limit = args.get("state", "default"), args.get("purpose"), args.get("limit", 20)
         binding = digest([self.owner_id, state, purpose, limit])[:32]
         after, ceiling = 0, db.execute("SELECT COALESCE(MAX(sequence), 0) FROM entries").fetchone()[0]
@@ -376,6 +376,8 @@ class Wishlist:
         entries = []
         for row in rows[:limit]:
             entry = self._entry(db, row["entry_id"])
+            if project:
+                entry = project(db, entry)
             if entries and len(canonical(entries + [entry])) > 48000:
                 break
             entries.append(entry)

@@ -397,6 +397,11 @@ class WebDomainTests(unittest.TestCase):
         current = self.get(entry)
         self.assertEqual(current["lowest_offer_id"], alternative)
         self.assertEqual([offer["current_price_cents"] for offer in current["offers"]], [100000, 90000])
+        overview = self.call("list", {})["data"]["entries"][0]["overview_offer"]
+        self.assertEqual(overview, current["overview_offer"])
+        self.assertEqual((overview["url"], overview["current_price_cents"], overview["availability"]),
+                         (url, 90000, "in_stock"))
+        self.assertIsNone(overview["price_change"])
         self.assertEqual(self.call("history", {"entry_id": entry["entry_id"]})["data"]["history"][0]["cents"], 100000)
         alternative_history = {"entry_id": entry["entry_id"], "offer_id": alternative}
         self.assertEqual(self.call("history", alternative_history)["data"]["history"][0]["cents"], 90000)
@@ -406,6 +411,8 @@ class WebDomainTests(unittest.TestCase):
         self.observe(None, "out_of_stock")
         current = self.get(entry)
         self.assertIsNone(current["lowest_offer_id"])
+        self.assertTrue(current["overview_offer"]["primary"])
+        self.assertEqual(current["overview_offer"]["current_price_cents"], 100000)
         self.assertEqual(current["offers"][1]["last_price_cents"], 90000)
         self.assertIsNone(current["offers"][1]["current_price_cents"])
         self.assertEqual(self.change("remove_offer", current, offer_id=current["offers"][0]["id"])["code"], "not_found")

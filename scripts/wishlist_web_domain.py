@@ -296,6 +296,34 @@ class WebApplication:
         lowest = min(current, key=lambda offer: offer["current_price_cents"]) if len(current) >= 2 else None
         return {"offers": offers, "lowest_offer_id": lowest["id"] if lowest else None}
 
+    def overview_offer(self, db, entry, offers=None):
+        if not self.domain.store.multiple_offers or entry["state"] != "active":
+            return {}
+        if offers is None:
+            offers = self.offers(db, entry)["offers"]
+        if not offers:
+            return {}
+        # Offers are ordered with the primary first, which also breaks price ties.
+        current = [offer for offer in offers if offer["current_price_cents"] is not None]
+        chosen = min(current, key=lambda offer: offer["current_price_cents"]) if current else offers[0]
+        summary = {key: chosen[key] for key in ("primary", "availability", "status", "checked_at",
+                                                "current_price_cents", "last_price_cents")}
+        if not chosen["primary"]:
+            summary["url"] = chosen["url"]
+            source = {"offer_id": chosen["id"], "shop_host": source_host(chosen["url"]),
+                      "latest_observation": None, "latest_availability": None}
+            summary["price_change"] = stats(self.domain, db, source, self.domain.clock(), include_change=True).get("price_change")
+            stock = db.execute("SELECT value FROM metadata WHERE key=?",
+                               ("collection_availability:" + chosen["id"],)).fetchone()
+            if stock:
+                details = json.loads(stock[0])
+                if details.get("checked_at") == chosen["checked_at"]:
+                    summary["stock_change"] = details.get("change")
+        return {"overview_offer": summary}
+
+    def project_overview(self, db, entry):
+        return {**self.project(db, entry), **self.overview_offer(db, entry)}
+
     def cursor(self, kind, entry_id, after, ceiling):
         payload = base64.urlsafe_b64encode(canonical([kind, self.domain.owner_id, entry_id, after, ceiling]).encode()).decode()
         return payload + "." + hmac.new(self.domain.store.cursor_key, payload.encode(), hashlib.sha256).hexdigest()
@@ -406,10 +434,7 @@ class WebApplication:
         if operation == "list":
             if not COMMAND_VALIDATOR.is_valid({"operation": "wishlist.list", "arguments": args}) or args.get("limit", 15) > 20:
                 raise ValueError("list")
-            result = self.domain._list(db, request_id, {"limit": 15, **args})
-            if result["code"] == "ok":
-                result["data"]["entries"] = [self.project(db, entry) for entry in result["data"]["entries"]]
-            return result
+            return self.domain._list(db, request_id, {"limit": 15, **args}, project=self.project_overview)
         allowed = {"entry_id", "cursor", "offer_id"} if operation == "history" else {"entry_id", "cursor"}
         if set(args) - allowed or not ENTRY.fullmatch(args.get("entry_id", "")):
             raise ValueError("entry")
@@ -427,7 +452,9 @@ class WebApplication:
         elif operation == "get":
             projected = self.project(db, entry)
             if self.domain.store.multiple_offers:
-                projected.update(self.offers(db, entry))
+                offers = self.offers(db, entry)
+                projected.update(offers)
+                projected.update(self.overview_offer(db, entry, offers["offers"]))
             if self.domain.store.price_watch:
                 projected["price_watch_target_cents"] = price_watch.target(db, self.domain.owner_id, entry["entry_id"])
             if self.domain.store.restock_watch:

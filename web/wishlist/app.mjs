@@ -1,4 +1,4 @@
-import {CATEGORIES, money, dayKey, priceStats, priceHistory, offerComparison, comparison, remainingDays, visibleEntries,
+import {CATEGORIES, money, dayKey, priceStats, priceHistory, offerComparison, comparison, remainingDays, visibleEntries, overviewSignals,
   RECENT_DAYS, signals, validURL,
   createEntry, updateEntry, recordPurchase, correctPurchase, voidPurchase,
   removeEntry, restoreEntry, resumeNotifications, inputMoney, parseMoney,
@@ -44,6 +44,7 @@ const paths = {
   bell:'M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4',
   info:'M12 11v6M12 7h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z',
   edit:'m16 3 5 5-12 12-6 1 1-6Z', trash:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7',
+  more:'M5 12h.01M12 12h.01M19 12h.01', chevron:'m6 9 6 6 6-6',
   refresh:'M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 14 6M4 12a8 8 0 0 0 14 6', restore:'M3 3v6h6M3 9a9 9 0 1 1 1 9',
 };
 const icon = name => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name] || paths.info}"/></svg>`;
@@ -105,6 +106,7 @@ let offerSearch = null;
 let onStatistics = false, statisticsRequest, statisticsTimer;
 let statisticsDate, statisticsCursors;
 const rendered = new WeakMap();
+const collapsedCategories = new Set();
 const failedCheck = entry => ['failed','blocked','stale'].includes(entry.collection);
 
 function setText(element, text) {
@@ -221,8 +223,15 @@ function renderActivity(entries, measured) {
 }
 
 function render() {
+  const rows = $('#rows');
+  for (const group of rows.querySelectorAll('.product-group')) {
+    if (group.open) collapsedCategories.delete(group.dataset.category);
+    else collapsedCategories.add(group.dataset.category);
+  }
+  const now = new Date().toISOString();
+  const measured = new Map(state.entries.map(entry => [entry.id, overviewSignals(entry, now)]));
   const selectedShop = $('#filter-shop').value;
-  const shops = [...new Set(state.entries.map(entry => new URL(entry.url).hostname))].sort();
+  const shops = [...new Set([...measured.values()].map(({source}) => new URL(source.url).hostname))].sort();
   const shopOptions = '<option value="">Všechny</option>' + shops.map(s => `<option>${escape(s)}</option>`).join('');
   if (rendered.get($('#filter-shop')) !== shopOptions) {
     $('#filter-shop').innerHTML = selectTrigger + shopOptions;
@@ -230,8 +239,6 @@ function render() {
     $('#filter-shop').value = shops.includes(selectedShop) ? selectedShop : '';
   }
   const f = filters();
-  const now = new Date().toISOString();
-  const measured = new Map(state.entries.map(entry => [entry.id, signals(entry, now)]));
   const all = visibleEntries(state.entries, {...f,event:''}, now, measured);
   const entries = f.event ? visibleEntries(all, f, now, measured) : all;
   renderActivity(all, measured);
@@ -251,10 +258,13 @@ function render() {
     if (!groups.has(entry.category)) groups.set(entry.category, []);
     groups.get(entry.category).push(row(entry, measured.get(entry.id)));
   }
-  const rows = $('#rows');
   const previousRows = rendered.get(rows);
-  renderMarkup(rows, [...groups].map(([category, rows]) => `<section class="product-group"><h3>${escape(category)}</h3>
-    <ul class="product-list" role="list">${rows.join('')}</ul></section>`).join(''), '#list-title');
+  renderMarkup(rows, [...groups].map(([category, rows]) => `<details class="product-group" id="category-${CATEGORIES.indexOf(category)}"
+    data-category="${escape(category)}"${collapsedCategories.has(category) ? '' : ' open'}>
+    <summary class="group-heading" id="category-heading-${CATEGORIES.indexOf(category)}">
+      <span>${escape(category)}</span><span class="group-count">${numberFormat.format(rows.length)}</span>${icon('chevron')}
+    </summary>
+    <ul class="product-list" role="list">${rows.join('')}</ul></details>`).join(''), '#list-title');
   if (rendered.get(rows) !== previousRows) listPhotoWait?.update();
   $('#list-content').setAttribute('aria-busy', String(loading));
   const title = loadError ? 'Přehled se nepodařilo načíst' :
@@ -270,46 +280,55 @@ function render() {
   setText($('#list-status'), loading ? 'Načítám wishlist…' : title || `Počet zobrazených položek: ${entries.length}`);
 }
 
-function priceChange(change) {
+function priceChange(change, compact = false) {
   if (!change) return '';
   if (!change.recent) return '';
   const down = change.delta < 0;
-  return `<span class="price-change ${down ? 'drop' : 'rise'}">
-    ${down ? '↓ Zlevnilo' : '↑ Zdražilo'} o ${money(Math.abs(change.delta))} · ${date(change.at)}</span>`;
+  const movement = down ? 'Zlevnilo' : 'Zdražilo';
+  return `<span class="price-change ${down ? 'drop' : 'rise'}"${compact ? ` title="${date(change.at)}"` : ''}>
+    <span aria-hidden="true">${down ? '↓' : '↑'}</span> <span class="price-change-word">${movement} o </span>
+    ${money(Math.abs(change.delta))}${compact ? '' : ' · ' + date(change.at)}</span>`;
 }
 
-function availability(entry, change) {
+function availability(entry, change, compact = false) {
   const text = change && entry.availability === 'in_stock' && change.previous === 'out_of_stock'
     ? 'Znovu skladem' : stock(entry.availability);
   return `<span class="stock ${escape(entry.availability)}${change ? ' stock-event' : ''}">${failedCheck(entry) && entry.checkedAt ? 'Poslední stav · ' : ''}${text}</span>
-    ${change ? `<span class="subtext">Změna ${date(change.at)}</span>` : ''}`;
+    ${!compact && change ? `<span class="subtext">Změna ${date(change.at)}</span>` : ''}`;
 }
 
 function row(entry, measured) {
-  const {current, change, stockChange} = measured;
+  const {source, current, price, change, stockChange} = measured;
   const id = escape(entry.id), name = escape(entry.name), days = remainingDays(entry);
   const type = entry.removedAt ? 'restore' : entry.state === 'active' ? 'purchase' : null;
   const actionLabel = type === 'restore' ? 'Obnovit' : 'Zapsat nákup';
-  const latest = entry.observations.at(-1);
-  const price = current ?? latest?.cents;
-  const knownOnly = price != null && (current == null || failedCheck(entry) || entry.collection === 'pending');
+  const knownOnly = price != null && current == null;
   const status = knownOnly ? 'Poslední známá' :
-    entry.collection === 'pending' ? 'Čeká na kontrolu' :
-    entry.collection === 'unsupported' ? 'Obchod bez sledování' : price == null ? 'Cena není k dispozici' : '';
+    source.collection === 'pending' ? 'Čeká na kontrolu' :
+    source.collection === 'unsupported' ? 'Obchod bez sledování' : price == null ? 'Cena není k dispozici' : '';
   return `<li class="product-row${entry.id === highlightedId ? ' is-new' : ''}">
-    ${thumbnail(entry.image, {lazy:true})}
-    <a class="item-title" href="${overviewPath}items/${id}" data-action="detail" data-id="${id}">${name}</a>
-    <div class="product-price">
-      ${price == null ? '' : `<span class="price${knownOnly ? ' is-stale' : ''}">${money(price)}</span>`}
-      ${status ? `<span class="subtext">${status}</span>` : ''}
-    </div>
-    <div class="product-signals">${change?.recent ? priceChange(change) : ''}${availability(entry, stockChange)}</div>
+    <a class="item-title" href="${overviewPath}items/${id}" data-action="detail" data-id="${id}">
+      ${thumbnail(entry.image, {lazy:true})}<span>${name}</span></a>
     <div class="item-meta">
-      <a href="${escape(entry.url)}" data-shop="${id}" target="_blank" rel="noopener noreferrer">${escape(shopName(entry.url))}</a>
+      <a href="${escape(source.url)}" data-shop="${id}" target="_blank" rel="noopener noreferrer">${escape(shopName(source.url))}</a>
+      ${availability(source, stockChange, true)}
       ${entry.mode === 'recurring' && !days ? '<span>Opakovaně</span>' : ''}
       ${days ? `<button type="button" class="text-button mute-button" data-action="unmute" data-id="${id}" aria-label="Obnovit upozornění pro ${name}; pozastavena ještě ${days} dní">Ztlumeno · ${days} d</button>` : ''}
     </div>
-    ${type ? `<button type="button" class="row-action text-button" data-action="${type}" data-id="${id}" aria-label="${actionLabel}: ${name}">${icon(type === 'restore' ? 'restore' : 'bag')} ${actionLabel}</button>` : ''}</li>`;
+    <div class="product-price">
+      ${price == null ? '' : `<strong class="price${knownOnly ? ' is-stale' : ''}">${money(price)}</strong>`}
+      ${status ? `<span class="subtext">${status}</span>` : priceChange(change, true)}
+    </div>
+    <div class="row-actions">
+      ${type ? `<button type="button" class="row-action icon-button" data-action="${type}" data-id="${id}"
+        aria-label="${actionLabel}: ${name}" title="${actionLabel}">${icon(type === 'restore' ? 'restore' : 'bag')}</button>` : ''}
+      ${entry.removedAt ? '' : `<details class="row-menu" id="item-actions-${id}" name="wishlist-item-actions">
+        <summary class="row-more" id="item-actions-trigger-${id}" aria-label="Další akce: ${name}" title="Další akce">${icon('more')}</summary>
+        <div class="row-menu-panel">
+          <button type="button" data-action="edit" data-id="${id}">${icon('edit')} Upravit</button>
+          <button type="button" data-action="remove" data-id="${id}">${icon('trash')} Odstranit položku</button>
+        </div></details>`}
+    </div></li>`;
 }
 
 function saveOverview() {
@@ -1432,7 +1451,8 @@ function action(button){
   try{
     if(kind==='remove'){
       commit(next=>removeEntry(next.entries.find(e=>e.id===id)));
-      closeDetail();toast('Položka je odstraněná. Historie zůstává.',()=>{commit(next=>restoreEntry(next.entries.find(e=>e.id===id)));toast('Položka je zpět.');});
+      if (selected === id) closeDetail();
+      toast('Položka je odstraněná. Historie zůstává.',()=>{commit(next=>restoreEntry(next.entries.find(e=>e.id===id)));toast('Položka je zpět.');});
     }else if(kind==='restore'){commit(next=>restoreEntry(next.entries.find(e=>e.id===id)));toast('Položka je obnovená.');}
     else if(kind==='unmute'){commit(next=>resumeNotifications(next.entries.find(e=>e.id===id)));toast('Upozornění jsou znovu zapnutá.');}
     else if(kind==='void'){commit(next=>voidPurchase(next.entries.find(e=>e.id===id),button.dataset.purchase));toast('Nákup je stornovaný a předchozí stav obnovený.');}
@@ -1440,6 +1460,8 @@ function action(button){
   }catch(error){toast(error.message);}
 }
 document.addEventListener('click',event=>{
+  const menu = $('#rows .row-menu[open]');
+  if (menu && !menu.contains(event.target) && !event.target.closest('.row-more')) menu.open = false;
   const usePrice = event.target.closest('#use-last-price');
   if (usePrice) {
     const price = $('#field-price');
@@ -1485,6 +1507,11 @@ document.addEventListener('click',event=>{
       if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
     }
+    const rowMenu = button.closest('.row-menu');
+    if (rowMenu) {
+      rowMenu.open = false;
+      rowMenu.querySelector('summary').focus({preventScroll:true});
+    }
     action(button);
     return;
   }
@@ -1496,6 +1523,13 @@ document.addEventListener('click',event=>{
     return;
   }
   const tab=event.target.closest('[data-range]');if(tab){range=Number(tab.dataset.range);renderDetail();}
+});
+$('#rows').addEventListener('keydown', event => {
+  const menu = event.target.closest('.row-menu[open]');
+  if (event.key !== 'Escape' || !menu) return;
+  event.preventDefault();
+  menu.open = false;
+  menu.querySelector('summary').focus({preventScroll:true});
 });
 for(const dialog of document.querySelectorAll('dialog')){
   dialog.addEventListener('click',event=>{
@@ -1670,7 +1704,8 @@ async function liveAction(button) {
     const result=await api.command(operation,args,pending.id);
     pendingActions.delete(binding);await loadLive();
     if(kind==='remove'){
-      closeDetail();toast('Položka je odstraněná. Historie zůstává.',async()=>{
+      if (selected === id) closeDetail();
+      toast('Položka je odstraněná. Historie zůstává.',async()=>{
         const current=entryById(id);await api.command('restore',{entry_id:id,expected_version:current.version});await loadLive();toast('Položka je zpět.');
       });
     }else if(kind==='refresh'){

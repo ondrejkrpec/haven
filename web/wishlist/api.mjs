@@ -68,6 +68,7 @@ export function toUI(entry) {
     availability:entry.latest_availability?.availability || observation?.availability || 'unknown',
     collection:entry.collection_status,collectionReason:entry.collection_reason,nextCollectionAt:entry.next_collection_at,
     image:entry.image,lastAttemptAt:entry.last_attempt_at,stats90:entry.stats90,stockChange:entry.stock_change,
+    overviewOffer:entry.overview_offer,
     offers:entry.offers || [],lowestOfferId:entry.lowest_offer_id,automaticOffers:entry.automatic_offers,
     priceWatchTarget:entry.price_watch_target_cents,restockWatchEnabled:entry.restock_watch_enabled,
     observations:latest?[latest]:[],purchases:[]};
