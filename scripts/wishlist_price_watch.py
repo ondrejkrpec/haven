@@ -13,7 +13,7 @@ MAX_CENTS = 9999999999
 PAGE_SIZE = 20
 UNAVAILABLE_STOCK = ("out_of_stock", "discontinued")
 AVAILABLE_STOCK = ("in_stock", "limited")
-ALERT_FIELDS = "id,entry_id,observed_at,label,shop,price_cents,target_cents"
+ALERT_FIELDS = "id,entry_id,observed_at,label,shop,price_cents,target_cents,previous_price_cents"
 
 
 def cents(value):
@@ -84,18 +84,23 @@ def observe(db, shop, candidate, now):
     if not current:
         return
     if not watch["armed"]:
-        if min(current)[0] >= limit and all(conclusive for _, conclusive in prices):
+        if min(current)[0] > limit and all(conclusive for _, conclusive in prices):
             db.execute("UPDATE price_watches SET armed=1 WHERE owner_id=? AND entry_id=?", (owner, entry_id))
         return
     # A fresh observation must itself qualify. Cached prices, imported history
     # and failed collection attempts cannot create a crossing.
     price = next((value for value, offer_id in current if offer_id == shop["offer_id"]), None)
     muted = watch["notifications_muted_until"]
-    if price is None or price >= limit or (muted and instant(muted) > now):
+    if price is None or price > limit or (muted and instant(muted) > now):
         return
+    # Collection just inserted the triggering price for this exact offer.
+    previous = db.execute("""SELECT price FROM observations WHERE offer_id=?
+        ORDER BY sequence DESC LIMIT 1 OFFSET 1""", (shop["offer_id"],)).fetchone()
     at = stamp(now)
-    db.execute("""INSERT INTO price_alerts (owner_id,entry_id,observed_at,label,shop,price_cents,target_cents,telegram_after)
-        VALUES (?,?,?,?,?,?,?,?)""", (owner, entry_id, at, watch["label"] or candidate["name"], shop["shop_host"], price, limit, at))
+    db.execute("""INSERT INTO price_alerts (owner_id,entry_id,observed_at,label,shop,price_cents,target_cents,
+        previous_price_cents,telegram_after) VALUES (?,?,?,?,?,?,?,?,?)""",
+               (owner, entry_id, at, watch["label"] or candidate["name"], shop["shop_host"], price, limit,
+                cents(previous["price"]) if previous else None, at))
     db.execute("UPDATE price_watches SET armed=0 WHERE owner_id=? AND entry_id=?", (owner, entry_id))
 
 
@@ -121,27 +126,41 @@ def set_restock(db, owner, entry_id, enabled, now):
     return True
 
 
+def all_offers_unavailable(db, owner, entry_id):
+    return db.execute("""SELECT count(*)>0 AND count(w.offer_id)=count(*)
+        FROM offers o LEFT JOIN restock_waiting w ON w.offer_id=o.offer_id
+        WHERE o.entry_id=? AND o.owner_id=? AND o.disabled_at IS NULL
+          AND o.collection_status!='unsupported'""", (entry_id, owner)).fetchone()[0]
+
+
 def observe_restock(db, shop, candidate, now):
     owner, entry_id, offer_id = shop["owner_id"], shop["entry_id"], shop["offer_id"]
     stock = candidate["availability"]
     if stock not in AVAILABLE_STOCK and stock not in UNAVAILABLE_STOCK:
         return
-    watch = db.execute("""SELECT e.label,e.notifications_muted_until
+    watch = db.execute("""SELECT e.label,e.notifications_muted_until,w.pending
         FROM restock_watches w JOIN entries e ON e.entry_id=w.entry_id AND e.owner_id=w.owner_id
         WHERE w.entry_id=? AND w.owner_id=?""", (entry_id, owner)).fetchone()
     if watch is None:
         return
     if stock in UNAVAILABLE_STOCK:
         db.execute("INSERT INTO restock_waiting (offer_id) VALUES (?) ON CONFLICT DO NOTHING", (offer_id,))
+        if watch["pending"] and all_offers_unavailable(db, owner, entry_id):
+            db.execute("UPDATE restock_watches SET pending=0 WHERE entry_id=? AND owner_id=?", (entry_id, owner))
+        return
+    was_unavailable = all_offers_unavailable(db, owner, entry_id)
+    db.execute("DELETE FROM restock_waiting WHERE offer_id=?", (offer_id,))
+    if not was_unavailable and not watch["pending"]:
         return
     muted = watch["notifications_muted_until"]
     if muted and instant(muted) > now:
+        db.execute("UPDATE restock_watches SET pending=1 WHERE entry_id=? AND owner_id=?", (entry_id, owner))
         return
-    if db.execute("DELETE FROM restock_waiting WHERE offer_id=?", (offer_id,)).rowcount:
-        at = stamp(now)
-        db.execute("""INSERT INTO price_alerts (owner_id,entry_id,observed_at,label,shop,kind,telegram_after)
-            VALUES (?,?,?,?,?,'restock',?)""", (owner, entry_id, at, watch["label"] or candidate["name"],
-                                               shop["shop_host"], at))
+    db.execute("UPDATE restock_watches SET pending=0 WHERE entry_id=? AND owner_id=?", (entry_id, owner))
+    at = stamp(now)
+    db.execute("""INSERT INTO price_alerts (owner_id,entry_id,observed_at,label,shop,kind,telegram_after)
+        VALUES (?,?,?,?,?,'restock',?)""", (owner, entry_id, at, watch["label"] or candidate["name"],
+                                           shop["shop_host"], at))
 
 
 def notification_id(value):

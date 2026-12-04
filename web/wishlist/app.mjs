@@ -35,7 +35,6 @@ const paths = {
   back:'m10 6-6 6 6 6M4 12h16',
   previous:'m15 6-6 6 6 6', next:'m9 6 6 6-6 6', statistics:'M4 20h16M6 16v-4m6 4V8m6 8V4',
   plus:'M12 5v14M5 12h14', close:'m6 6 12 12M6 18 18 6', search:'M21 21l-4.4-4.4M19 10.5a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0Z',
-  lock:'M6 10h12v11H6zM8 10V6a4 4 0 0 1 8 0v4',
   package:'m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 9v9m-8-13.5 8 4.5 8-4.5M8 5.25l8 4.5',
   check:'m5 12 4 4L19 6', external:'M14 3h7v7M21 3 11 13M10 3H3v18h18v-7',
   sliders:'M4 7h16M4 17h16M8 4v6m8 4v6', bag:'M5 8h14l1 12H4L5 8Zm4 0V6a3 3 0 0 1 6 0v2',
@@ -787,12 +786,11 @@ function watchMessage(value, {current, history}) {
   }
   if (history.minimum == null) return saving + 'Zatím chybí cenová historie za posledních 90 dní.';
   if (limit == null) return saving + `Nejnižší naměřená cena za 90 dní byla ${money(history.minimum)}.`;
-  const previouslyBelow = history.daily.findLast(day => day.minimum < limit);
-  if (previouslyBelow) return saving + `Pod limit se cena dostala naposledy ${calendarDate(previouslyBelow.date)}. ` +
+  const previouslyMet = history.daily.findLast(day => day.minimum <= limit);
+  if (previouslyMet) return saving + `Cílové ceny dosáhla naposledy ${calendarDate(previouslyMet.date)}. ` +
     `Nejnižší naměřená cena za 90 dní byla ${money(history.minimum)}.`;
   if (history.daily.length < 2) return saving + `Zatím máme cenu z jediného dne (${money(history.minimum)}).`;
   const difference = history.minimum - limit;
-  if (!difference) return saving + `Za 90 dní se cena dostala právě na ${money(limit)}. Hlídání se ozve při ceně pod limitem.`;
   return saving + `Limit je o ${money(difference)} níž než nejnižší naměřená cena za 90 dní (${money(history.minimum)}).`;
 }
 
@@ -821,7 +819,7 @@ function renderPriceWatch(entry, now) {
     <h3 id="price-watch-title" tabindex="-1">Hlídat cenu</h3>
     <div class="watch-current"><span>Nejnižší ověřená cena</span><strong>${watchView.current == null ? 'Zatím neověřena' : money(current)}</strong></div>
     <form id="price-watch-form" novalidate>
-      <label for="watch-price">Upozorni mě při ceně pod<span class="sr-only"> (v korunách)</span></label>
+      <label for="watch-price">Cílová cena<span class="sr-only"> (v korunách)</span></label>
       <div class="watch-input"><input id="watch-price" inputmode="decimal" maxlength="16" required
         aria-describedby="watch-message watch-error" aria-invalid="${Boolean(error)}" value="${escape(text)}" ${busy ? 'disabled' : ''}><span aria-hidden="true">Kč</span></div>
       ${slider != null ? `<input id="watch-range" type="range" min="0" max="100" step="1"
@@ -834,7 +832,7 @@ function renderPriceWatch(entry, now) {
         ${saved != null ? `<button type="button" id="watch-stop" class="text-button" ${busy ? 'disabled' : ''}>Vypnout</button>` : ''}</div>
     </form>
     <p class="watch-delivery">${saved == null ? 'Upozornění v Havenu a od Nory na Telegramu.' :
-      `<strong>Hlídání zapnuté pod ${money(saved)}.</strong> V Havenu a na Telegramu.`}</p>
+      `<strong>Hlídám ${money(saved)} nebo méně.</strong> Upozornění přijde do Havenu a na Telegram.`}</p>
   </section>${renderRestockWatch(entry)}</div>`;
 }
 
@@ -846,7 +844,7 @@ function renderRestockWatch(entry) {
     <h3 id="restock-watch-title">Návrat na sklad</h3>
     <p class="watch-delivery" id="restock-watch-message">${enabled
       ? '<strong>Hlídání zapnuté.</strong> Upozornění přijde do Havenu a na Telegram.'
-      : 'Upozorní tě, až bude některá sledovaná nabídka znovu skladem.'}</p>
+      : 'Upozorní tě, až se nedostupná položka vrátí na sklad alespoň v jednom sledovaném obchodě.'}</p>
     <p class="watch-error" role="alert" ${error ? '' : 'hidden'}>${escape(error)}</p>
     <button class="button secondary" id="restock-watch-save" type="submit" aria-describedby="restock-watch-message"
       aria-disabled="${watchBusy != null}">${watchBusy === 'restock' ? 'Ukládám…' :
@@ -1750,20 +1748,26 @@ async function pollRefresh(id, start = entryById(id)?.lastAttemptAt) {
     toast(message);
   }finally{refreshing.delete(id);if(selected===id)renderDetail();}
 }
+function alertMessage(alert) {
+  if (alert.kind === 'restock') return `Znovu skladem na ${alert.shop.replace(/^www\./, '')}.`;
+  if (alert.previous_price_cents > alert.price_cents) {
+    return `Cena klesla o ${money(alert.previous_price_cents - alert.price_cents)} na ${money(alert.price_cents)}.`;
+  }
+  return `Cena dosáhla cíle · ${money(alert.price_cents)}`;
+}
+
 function renderInbox() {
   const count = inbox?.unread ?? 0, badge = $('#unread-count');
   badge.hidden = !count;
   setText(badge, count > 99 ? '99+' : String(count));
   $('#notifications-toggle').setAttribute('aria-label', count ? `Upozornění, nepřečtené: ${count}` : 'Upozornění');
   if ($('#notifications-panel').hidden) return;
-  const empty = inbox ? 'Až cena klesne pod nastavený limit, upozornění najdeš tady.' : 'Načítám upozornění…';
+  const empty = inbox ? 'Zatím žádná upozornění.' : 'Načítám upozornění…';
   const alerts = inbox?.alerts.length ? `<ul>${inbox.alerts.map(alert => `<li>
     <a class="alert-row" href="${overviewPath}items/${escape(alert.entry_id)}" data-alert="${alert.id}" id="alert-${alert.id}">
       <span class="alert-state" ${alert.read_at ? 'hidden' : ''}><span class="sr-only">Nepřečtené upozornění. </span></span>
       <strong>${escape(alert.label)}</strong><time datetime="${escape(alert.observed_at)}">${date(alert.observed_at)}</time>
-      <span class="alert-meta">${alert.kind === 'restock'
-        ? `Znovu skladem · ${escape(alert.shop.replace(/^www\./, ''))}`
-        : `${money(alert.price_cents)} · ${escape(alert.shop.replace(/^www\./, ''))} · limit ${money(alert.target_cents)}`}</span>
+      <span class="alert-meta">${escape(alertMessage(alert))}</span>
     </a></li>`).join('')}</ul>` : (inboxFailed ? '' : `<p class="inbox-message" role="status">${empty}</p>`);
   renderMarkup($('#notifications-content'), alerts +
     (inboxFailed ? '<p class="inbox-message" role="status">Upozornění se nepodařilo načíst.</p><button type="button" class="text-button inbox-more" id="inbox-retry">Zkusit znovu</button>' : '') +
