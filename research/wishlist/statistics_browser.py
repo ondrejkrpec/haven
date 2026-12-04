@@ -91,6 +91,9 @@ def fixture(path):
     kettle = call("add", {"url": "https://www.momenti.cz/synthetic-fixture/", "details": {
         "label": "Testovací konvice", "category": "home", "purchase_mode": "once"}})["data"]["entry"]
     collection = Collection(domain)
+    price_watch = call("set_price_watch", {"entry_id": kettle["entry_id"], "expected_version": kettle["version"],
+                                          "target_cents": 75000})
+    kettle["version"] = price_watch["version"]
 
     def observe(price, availability="in_stock", image_url=None):
         claim = collection.handle({"protocol_version": 1, "operation": "collection.claim", "claim_id": uuid4().hex})
@@ -114,6 +117,9 @@ def fixture(path):
     check_at -= timedelta(days=1)
     watch = call("set_restock_watch", {"entry_id": kettle["entry_id"], "expected_version": kettle["version"], "enabled": False})
     kettle["version"] = watch["version"]
+    price_watch = call("set_price_watch", {"entry_id": kettle["entry_id"], "expected_version": kettle["version"],
+                                          "target_cents": None})
+    kettle["version"] = price_watch["version"]
     call("add_offer", {"entry_id": kettle["entry_id"], "expected_version": kettle["version"],
                        "url": "https://www.fabini.cz/products/synthetic-alternative", "same_variant": True})
     observe("850.00")
@@ -345,6 +351,8 @@ def main():
                     expect(pending).not_to_be_visible()
                     expect(page.locator("#list-content")).to_have_attribute("aria-busy", "false")
                     expect(page.locator("#visible-count")).to_have_text("3")
+                    expect(page.locator(".topbar .brand")).to_have_text("Haven")
+                    expect(page.locator(".topbar[data-startup-content]")).not_to_contain_text("Soukromý wishlist")
                     expect(page.locator("#purchase-statistics")).to_have_count(0)
                     expect(page.locator(".summary-card")).to_have_count(0)
                     expect(page.get_by_text("Znovu skladem")).to_be_visible()
@@ -599,8 +607,10 @@ def main():
                     expect(inbox_panel).to_have_attribute("inert", "")
                     expect(inbox_panel).to_be_hidden()
                     inbox_toggle.click()
-                    alert = page.locator(".alert-row")
-                    expect(alert).to_contain_text("Znovu skladem · momenti.cz")
+                    expect(inbox_panel.locator(".alert-row").filter(has_text="Cena klesla")).to_contain_text(
+                        "Cena klesla o 250 Kč na 750 Kč.")
+                    alert = inbox_panel.locator(".alert-row").filter(has_text="Znovu skladem")
+                    expect(alert).to_contain_text("Znovu skladem na momenti.cz.")
                     alert.click()
                     expect(inbox_panel).to_be_hidden()
                     audit("detail-with-history")

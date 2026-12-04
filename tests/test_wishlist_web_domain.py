@@ -64,6 +64,7 @@ class WebDomainTests(unittest.TestCase):
             result["gtin"] = gtin
         self.assertEqual(collection.handle({"protocol_version": 1, "operation": "collection.complete",
                                             "job": admitted["job"], "result": result})["code"], "ok")
+        return admitted["job"]["offer_id"]
 
     def test_duplicates_require_verified_gtin_and_an_unattached_shop(self):
         entry = self.add()
@@ -142,6 +143,7 @@ class WebDomainTests(unittest.TestCase):
         first = self.call("notifications", {})["data"]
         self.assertEqual(first["unread"], 1)
         self.assertEqual((first["alerts"][0]["price_cents"], first["alerts"][0]["shop"]), (85000, "www.fabini.cz"))
+        self.assertIsNone(first["alerts"][0]["previous_price_cents"])
         alert_id = first["alerts"][0]["id"]
         self.assertEqual(self.call("read_notification", {"id": alert_id})["code"], "ok")
         self.assertEqual(self.call("read_notification", {"id": alert_id})["code"], "ok")
@@ -154,7 +156,7 @@ class WebDomainTests(unittest.TestCase):
                 self.now += timedelta(seconds=1)
             self.assertEqual(len(self.call("notifications", {})["data"]["alerts"]), 1)
         self.now += timedelta(days=1)
-        self.observe("900.00")
+        self.observe("901.00")
         self.now += timedelta(seconds=1)
         self.observe("950.00")
         self.assertEqual(len(self.call("notifications", {})["data"]["alerts"]), 1)
@@ -163,6 +165,7 @@ class WebDomainTests(unittest.TestCase):
         self.observe("850.00")
         later = self.call("notifications", {})["data"]
         self.assertEqual([row["price_cents"] for row in later["alerts"]], [89999, 85000])
+        self.assertEqual(later["alerts"][0]["previous_price_cents"], 90100)
         self.assertEqual(later["unread"], 1)
         self.assertEqual(self.call("notifications", {"before": later["alerts"][0]["id"]})["data"]["alerts"][0]["id"], alert_id)
         self.assertTrue(self.change("set_price_watch", self.get(entry), target_cents=None)["committed"])
@@ -170,6 +173,16 @@ class WebDomainTests(unittest.TestCase):
         self.observe("500.00")
         self.observe("500.00")
         self.assertEqual(len(self.call("notifications", {})["data"]["alerts"]), 2)
+
+    def test_exact_target_alerts_once_until_price_rises_above_it(self):
+        entry = self.add()
+        self.change("set_price_watch", entry, target_cents=90000)
+        for price in ("1000.00", "900.00", "900.00", "899.00", "900.00", "901.00", "900.00"):
+            self.observe(price)
+            self.now += timedelta(days=1)
+        alerts = self.call("notifications", {})["data"]["alerts"]
+        self.assertEqual([(alert["price_cents"], alert["previous_price_cents"]) for alert in alerts],
+                         [(90000, 90100), (90000, 100000)])
 
     def test_search_source_uses_pinned_offer_and_excludes_private_entry_fields(self):
         result = self.call("add", {"url": "https://www.momenti.cz/synthetic/", "details": {
@@ -243,7 +256,7 @@ class WebDomainTests(unittest.TestCase):
 
         self.assertTrue(deliver_once(connect, BOT + ":synthetic", "https://haven.example", call=telegram))
         self.assertFalse(deliver_once(connect, BOT + ":synthetic", "https://haven.example", call=telegram))
-        self.assertEqual(sent, ["Znovu skladem\nSynthetic product\nwww.momenti.cz\n"
+        self.assertEqual(sent, ["Synthetic product\nZnovu skladem na momenti.cz.\n"
                                 "https://haven.example/wishlist/items/" + entry["entry_id"]])
         self.call("read_notification", {"id": alert["id"]})
         self.assertEqual(self.call("notifications", {})["data"]["unread"], 0)
@@ -260,7 +273,7 @@ class WebDomainTests(unittest.TestCase):
         self.observe()
         self.assertEqual(len(self.call("notifications", {})["data"]["alerts"]), 2)
 
-    def test_restock_waits_for_the_same_enabled_offer(self):
+    def test_reattaching_an_unverified_offer_does_not_create_a_restock(self):
         entry = self.add()
         self.change("set_restock_watch", entry, enabled=True)
         self.observe(None, availability="out_of_stock")
@@ -280,8 +293,7 @@ class WebDomainTests(unittest.TestCase):
         self.assertEqual(self.call("notifications", {})["data"]["alerts"], [])
         self.now += timedelta(days=1)
         self.observe()
-        alert, = self.call("notifications", {})["data"]["alerts"]
-        self.assertEqual((alert["kind"], alert["shop"]), ("restock", "www.momenti.cz"))
+        self.assertEqual(self.call("notifications", {})["data"]["alerts"], [])
 
     def test_restock_watch_respects_recurring_purchase_mute(self):
         entry = self.add(mode="recurring")
@@ -296,6 +308,38 @@ class WebDomainTests(unittest.TestCase):
         self.observe()
         alert, = self.call("notifications", {})["data"]["alerts"]
         self.assertEqual(alert["kind"], "restock")
+
+    def test_restock_alerts_once_only_after_all_tracked_shops_were_unavailable(self):
+        entry = self.add()
+        self.change("set_restock_watch", entry, enabled=True)
+        self.observe()
+        self.now += timedelta(seconds=1)
+        self.assertTrue(self.change("add_offer", self.get(entry), url="https://www.fabini.cz/products/synthetic",
+                                    same_variant=True)["committed"])
+        self.observe(None, availability="out_of_stock")
+        self.now += timedelta(days=1)
+        self.observe()
+        self.observe()
+        self.assertEqual(self.call("notifications", {})["data"]["alerts"], [])
+
+        self.now += timedelta(days=1)
+        self.observe(None, availability="out_of_stock")
+        self.observe(failed=True)
+        self.now += timedelta(days=1)
+        self.observe()
+        self.observe(None, availability="out_of_stock")
+        self.assertEqual(self.call("notifications", {})["data"]["alerts"], [])
+
+        self.now += timedelta(days=1)
+        self.observe(None, availability="out_of_stock")
+        self.observe(None, availability="out_of_stock")
+        self.now += timedelta(days=1)
+        restored = self.observe(availability="limited")
+        self.observe()
+        alert, = self.call("notifications", {})["data"]["alerts"]
+        offer = next(offer for offer in self.get(entry)["offers"] if offer["id"] == restored)
+        self.assertEqual(alert["kind"], "restock")
+        self.assertIn("://" + alert["shop"] + "/", offer["url"])
 
     def test_telegram_delivers_one_alert_and_does_not_retry_uncertain_sends(self):
         entry = self.add()
@@ -326,10 +370,11 @@ class WebDomainTests(unittest.TestCase):
         self.assertNotIn("parse_mode", kwargs)
         self.assertIn("https://haven.example/wishlist/items/" + entry["entry_id"], kwargs["text"])
         self.now += timedelta(days=1)
-        self.observe("900.00")
+        self.observe("901.00")
         self.now += timedelta(days=1)
         self.observe("800.00")
         self.assertTrue(deliver())
+        self.assertIn("Cena klesla o 101\u00a0Kč na 800\u00a0Kč.", sent[-1][1]["text"])
         self.now += timedelta(minutes=2)
         self.assertFalse(deliver())
         self.assertEqual(self.call("notifications", {})["data"]["unread"], 2)
@@ -953,7 +998,8 @@ class RecoveryTests(unittest.TestCase):
                 db = current.store.db
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], len(MIGRATIONS))
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
-                self.assertEqual(dict(db.execute("SELECT * FROM price_alerts").fetchone()), alert | {"kind": "price"})
+                self.assertEqual(dict(db.execute("SELECT * FROM price_alerts").fetchone()),
+                                 alert | {"kind": "price", "previous_price_cents": None})
                 self.assertEqual(tuple(db.execute("SELECT target_cents,armed FROM price_watches").fetchone()), (90000, 0))
                 self.assertEqual(db.execute("SELECT count(*) FROM restock_watches").fetchone()[0], 0)
             finally:

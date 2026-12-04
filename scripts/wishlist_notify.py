@@ -23,14 +23,14 @@ def send(token, owner, origin, alert, *, call=rpc):
             or not re.fullmatch(r"wi_[a-f0-9]{32}", alert["entry_id"])):
         raise ValueError("notification_identity")
     try:
-        shop = alert["shop"]
         if alert.get("kind") == "restock":
-            message = f"Znovu skladem\n{alert['label']}\n{shop}"
+            message = f"Znovu skladem na {alert['shop'].removeprefix('www.')}."
         else:
-            message = (f"Cena klesla pod tvůj limit\n{alert['label']}\n"
-                       f"{money(alert['price_cents'])} · {shop}\nTvůj limit {money(alert['target_cents'])}")
+            price, previous = alert["price_cents"], alert.get("previous_price_cents")
+            message = (f"Cena klesla o {money(previous - price)} na {money(price)}." if previous is not None and previous > price
+                       else f"Cena dosáhla cíle · {money(price)}")
         result = call(token, "sendMessage", chat_id=int(owner), link_preview_options={"is_disabled": True},
-                      text=f"{message}\n{origin}/wishlist/items/{alert['entry_id']}")
+                      text=f"{alert['label']}\n{message}\n{origin}/wishlist/items/{alert['entry_id']}")
         if type(result["message_id"]) is int and result["chat"]["id"] == int(owner):
             return "sent", 0
     except HTTPError as error:

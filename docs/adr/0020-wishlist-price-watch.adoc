@@ -4,13 +4,13 @@ Status: implemented for the owner-only web wishlist. Live delivery is subject to
 
 == Decision
 
-Schema 11 adds one current target per item and one durable alert per verified crossing. The existing collector and domain writer save an alert and disarm the watch in the same SQLite transaction as the accepted observation. A later verified lowest price at or above the threshold rearms the watch. Failed, stale and still-pending offers cannot establish the rebound. Imported historical prices inform the chart and target guidance; only a current observation can trigger an alert.
+Schema 11 added one current target per item and one durable alert per verified crossing. The existing collector and domain writer save an alert and disarm the watch in the same SQLite transaction as the accepted observation. From schema 14, a verified price at or below the target can trigger the alert, and a verified rebound above the target rearms it. Failed, stale and still-pending offers cannot establish the rebound. New alerts store the previous verified price for the triggering offer when one exists. Imported historical prices inform the chart and target guidance.
 
 The same row serves as the owner's in-app notification and Telegram delivery record. The web gateway uses the existing owner-authenticated API for watch settings and read status. The companion `haven-wishlist-notify.service` runs under the existing coordinator identity. It leases pending alerts over the peer-authenticated ingress socket and uses Nora's enrolled bot credential to send plain text to the private owner chat. The receiving ID comes from the bound domain configuration. The sender cannot open the wishlist database, starts no Telegram poller and invokes no model.
 
 == Restock alerts
 
-Schema 12 adds an independent restock setting per item and a waiting record per offer. Verified unavailability starts a waiting period for that offer. A subsequent verified in-stock or limited-stock result consumes it and creates a typed alert in the same SQLite transaction. Unknown or failed checks leave the waiting record in place. Disabling the watch or removing an offer clears its waiting records. While purchase notifications are muted, the next verified available result after unmuting can complete the waiting period.
+Schema 12 added an independent restock setting per item and a waiting record per offer. From schema 14, a confirmed restock creates an alert only when all tracked offers were waiting. Unknown or failed checks leave the existing evidence in place. Disabling the watch or removing an offer clears its waiting records. A verified restock during a mute can deliver after a fresh available check once the mute ends. If all offers become unavailable again before that check, the next restock starts a new cycle. The migration discards old per-shop markers contradicted by the latest available stock.
 
 The shared inbox and delivery lease handle both alert types. The migration copies existing price alerts with their IDs, read timestamps, delivery state and attempt data. Existing items start with restock watching off.
 

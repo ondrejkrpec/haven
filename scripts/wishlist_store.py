@@ -216,6 +216,13 @@ MIGRATIONS = ((
         FOREIGN KEY (entry_id, owner_id) REFERENCES entries (entry_id, owner_id))""",
     """CREATE INDEX offer_search_pending ON offer_search_jobs (owner_id, next_attempt_at)
         WHERE result IS NULL""",
+), (
+    "ALTER TABLE price_alerts ADD COLUMN previous_price_cents INTEGER CHECK (previous_price_cents BETWEEN 0 AND 9999999999)",
+    "ALTER TABLE restock_watches ADD COLUMN pending INTEGER NOT NULL DEFAULT 0 CHECK (pending IN (0,1))",
+    # Older watches left per-shop markers behind when stock returned during a mute.
+    """DELETE FROM restock_waiting WHERE offer_id IN (
+        SELECT o.offer_id FROM offers o JOIN metadata m ON m.key='collection_availability:' || o.offer_id
+        WHERE json_extract(m.value,'$.availability') IN ('in_stock','limited'))""",
 ))
 
 

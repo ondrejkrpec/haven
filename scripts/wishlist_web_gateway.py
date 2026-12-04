@@ -135,7 +135,6 @@ class Application:
             body = path.read_bytes()
             if name == "index.html":
                 body = body.replace(b'<meta name="viewport"', b'<meta name="haven-mode" content="production">\n  <meta name="viewport"')
-                body = body.replace('Interaktivní návrh · ukázková data'.encode(), 'Soukromý wishlist'.encode())
                 body = body.replace(b'<div class="preview-note">', b'<div class="preview-note" hidden>')
                 body = body.replace(b'href="./styles.css"', b'href="/wishlist/styles.css"')
                 body = body.replace(b'src="./app.mjs"', b'src="/wishlist/app.mjs"')
