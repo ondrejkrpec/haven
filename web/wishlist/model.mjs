@@ -123,14 +123,14 @@ export function offerComparison(offers, histories, at) {
 export function remainingDays(entry, now = new Date()) {
   return entry.mutedUntil ? Math.max(0, Math.ceil((Date.parse(entry.mutedUntil) - now.getTime()) / 86400000)) : 0;
 }
-export function entryMatches(entry, filters) {
+export function entryMatches(entry, filters, source = entry) {
   const state = entry.removedAt ? 'removed' : entry.state;
   if (filters.state === 'default' ? state !== 'active' : !['all', 'history'].includes(filters.state) && state !== filters.state) return false;
   if (filters.state === 'all' && entry.removedAt) return false;
   if (filters.category && entry.category !== filters.category) return false;
-  if (filters.shop && new URL(entry.url).hostname !== filters.shop) return false;
+  if (filters.shop && new URL(source.url).hostname !== filters.shop) return false;
   if (filters.mode && entry.mode !== filters.mode) return false;
-  if (filters.stock && entry.availability !== filters.stock) return false;
+  if (filters.stock && source.availability !== filters.stock) return false;
   return entry.name.toLocaleLowerCase('cs').includes(filters.search.trim().toLocaleLowerCase('cs'));
 }
 export const RECENT_DAYS = 7;
@@ -162,12 +162,27 @@ export function signals(entry, now = new Date().toISOString()) {
   return {current, change, stockChange};
 }
 
+export function overviewSignals(entry, now) {
+  const offer = entry.overviewOffer;
+  const source = offer ? {
+    url:offer.url ?? entry.url, availability:offer.availability, collection:offer.status, checkedAt:offer.checked_at,
+    observations:[], stats90:{current:offer.current_price_cents,
+      price_change:offer.primary ? entry.stats90?.price_change : offer.price_change},
+    stockChange:offer.primary ? entry.stockChange : offer.stock_change,
+  } : entry;
+  const result = signals(source, now);
+  const current = entry.state === 'active' && !entry.removedAt && !['pending','failed','blocked','stale'].includes(source.collection)
+    ? result.current : null;
+  const last = offer ? offer.last_price_cents : entry.observations.at(-1)?.cents;
+  return {...result, source, current, change:current != null ? result.change : null, price:current ?? last};
+}
+
 export function visibleEntries(entries, filters, now = new Date().toISOString(), measured = null) {
-  const data = measured ?? new Map(entries.map(entry => [entry.id, signals(entry, now)]));
+  const data = measured ?? new Map(entries.map(entry => [entry.id, overviewSignals(entry, now)]));
   const recentAt = value => [value.change?.recent ? value.change.at : '', value.stockChange?.at || ''].sort().at(-1);
   return entries.filter(entry => {
-    if (!entryMatches(entry,filters)) return false;
     const value = data.get(entry.id);
+    if (!entryMatches(entry,filters,value.source)) return false;
     if (filters.event === 'drop') return value.change?.recent && value.change.delta < 0;
     if (filters.event === 'rise') return value.change?.recent && value.change.delta > 0;
     if (filters.event === 'stock') return Boolean(value.stockChange);

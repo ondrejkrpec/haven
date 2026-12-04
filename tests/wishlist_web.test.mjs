@@ -3,13 +3,30 @@ import assert from 'node:assert/strict';
 import {createEntry, priceStats, priceHistory, offerComparison, comparison, parseMoney, endOfDay, recordPurchase,
   correctPurchase, voidPurchase, removeEntry, restoreEntry, resumeNotifications,
   remainingDays, visibleEntries, updateEntry, purchaseStatistics, statisticsPeriod,
-  shiftStatisticsDate, money} from '../web/wishlist/model.mjs';
+  shiftStatisticsDate, money, overviewSignals} from '../web/wishlist/model.mjs';
 
 const now = '2026-11-18T12:00:00.000Z';
 function entry(mode = 'once') {
   return createEntry({url:'https://shop.example.com/product', name:'Test product', category:'Domácnost', mode}, now);
 }
 const filters = {state:'default',search:'',shop:'',category:'',stock:'',mode:''};
+test('overview price and filters use the same verified offer', () => {
+  const e = entry();
+  e.observations.push({at:now,cents:10000});
+  e.overviewOffer = {url:'https://other.example.com/product', availability:'limited',
+    status:'ok', current_price_cents:8000, last_price_cents:8000};
+  const row = overviewSignals(e, now);
+  assert.equal(row.price, 8000);
+  assert.equal(row.change, null);
+  assert.deepEqual(visibleEntries([e], {...filters,shop:'other.example.com',stock:'limited'}, now), [e]);
+  assert.deepEqual(visibleEntries([e], {...filters,shop:'shop.example.com'}, now), []);
+  e.overviewOffer = {primary:true, availability:'out_of_stock', status:'ok',
+    current_price_cents:null, last_price_cents:10000};
+  const known = overviewSignals(e, now);
+  assert.equal(known.current, null);
+  assert.equal(known.price, 10000);
+  assert.equal(known.source.url, e.url);
+});
 test('first observed price immediately establishes the average and minimum', () => {
   const e = entry(); e.observations.push({at:now,cents:80000});
   const stats = priceStats(e,now);

@@ -37,8 +37,8 @@ class QuietHandler(WSGIRequestHandler):
 
 
 async def fixture_offer(payload, *, identify=False, **_):
-    if identify:
-        primary = payload["url"] == "https://www.momenti.cz/synthetic-fixture/"
+    primary = payload["url"] == "https://www.momenti.cz/synthetic-fixture/"
+    if identify and (primary or payload["url"] == "https://www.ifantazie.cz/synthetic-discovery/"):
         return {"status": "ok", "http_status": 200, "retry_after": 0, "gtin": "0000000000017",
                 "offer": {"name": "Testovací konvice", "sku": "EXAMPLE-1" if primary else "ALT-1",
                           "price": "750.00" if primary else "725.00", "availability": "in_stock"}}
@@ -349,6 +349,37 @@ def main():
                     expect(page.locator(".summary-card")).to_have_count(0)
                     expect(page.get_by_text("Znovu skladem")).to_be_visible()
                     expect(page.get_by_text("Zlevnilo o")).to_be_visible()
+                    heading = page.locator(".group-heading").filter(has_text="Domácnost")
+                    expect(heading).to_contain_text("2")
+                    kettle_row = page.locator(".product-row").filter(has_text="Testovací konvice")
+                    heading.focus()
+                    page.keyboard.press("Space")
+                    expect(kettle_row).to_be_hidden()
+                    page.locator("#search").fill("Konvice")
+                    expect(kettle_row).to_be_hidden()
+                    heading.focus()
+                    page.keyboard.press("Space")
+                    expect(kettle_row).to_be_visible()
+                    page.locator("#search").clear()
+                    more = kettle_row.locator(".row-more")
+                    more.focus()
+                    page.keyboard.press("Enter")
+                    edit = kettle_row.get_by_role("button", name="Upravit")
+                    expect(edit).to_be_visible()
+                    edit.focus()
+                    page.keyboard.press("Escape")
+                    expect(more).to_be_focused()
+                    expect(edit).to_be_hidden()
+                    more.click()
+                    edit.click()
+                    expect(page.locator("#editor")).to_be_visible()
+                    page.keyboard.press("Escape")
+                    expect(more).to_be_focused()
+                    purchase = kettle_row.get_by_role("button", name="Zapsat nákup: Testovací konvice")
+                    purchase.click()
+                    expect(page.locator("#editor-title")).to_have_text("Zapsat nákup")
+                    page.keyboard.press("Escape")
+                    expect(purchase).to_be_focused()
                     expect(page.locator("#rows img")).to_have_count(1)
                     expect(page.locator("#rows .thumbnail.is-loading")).to_have_count(0)
                     assert page.locator("#rows img").evaluate("(img) => img.decode().then(() => img.naturalWidth)") == 1
