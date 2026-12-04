@@ -44,6 +44,7 @@ const paths = {
   info:'M12 11v6M12 7h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z',
   edit:'m16 3 5 5-12 12-6 1 1-6Z', trash:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7',
   more:'M5 12h.01M12 12h.01M19 12h.01', chevron:'m6 9 6 6 6-6',
+  priceDown:'M12 5v14m-5-5 5 5 5-5', priceUp:'M12 19V5m-5 5 5-5 5 5',
   refresh:'M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 14 6M4 12a8 8 0 0 0 14 6', restore:'M3 3v6h6M3 9a9 9 0 1 1 1 9',
 };
 const icon = name => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name] || paths.info}"/></svg>`;
@@ -286,8 +287,8 @@ function priceChange(change, compact = false) {
   const down = change.delta < 0;
   const movement = down ? 'Zlevnilo' : 'Zdražilo';
   return `<span class="price-change ${down ? 'drop' : 'rise'}"${compact ? ` title="${date(change.at)}"` : ''}>
-    <span aria-hidden="true">${down ? '↓' : '↑'}</span> <span class="price-change-word">${movement} o </span>
-    ${money(Math.abs(change.delta))}${compact ? '' : ' · ' + date(change.at)}</span>`;
+    ${icon(down ? 'priceDown' : 'priceUp')}
+    <span><span class="price-change-word">${movement} o </span>${money(Math.abs(change.delta))}${compact ? '' : ' · ' + date(change.at)}</span></span>`;
 }
 
 function availability(entry, change, compact = false) {
@@ -300,6 +301,9 @@ function availability(entry, change, compact = false) {
 function row(entry, measured) {
   const {source, current, price, change, stockChange} = measured;
   const id = escape(entry.id), name = escape(entry.name), days = remainingDays(entry);
+  const shop = shopName(source.url);
+  const alzaPriceVerified = shop === 'alza.cz' && source.availability === 'unknown' &&
+    source.collection === 'ok' && current != null;
   const type = entry.removedAt ? 'restore' : entry.state === 'active' ? 'purchase' : null;
   const actionLabel = type === 'restore' ? 'Obnovit' : 'Zapsat nákup';
   const knownOnly = price != null && current == null;
@@ -310,9 +314,8 @@ function row(entry, measured) {
     <a class="item-title" href="${overviewPath}items/${id}" data-action="detail" data-id="${id}">
       ${thumbnail(entry.image, {lazy:true})}<span>${name}</span></a>
     <div class="item-meta">
-      <a href="${escape(source.url)}" data-shop="${id}" target="_blank" rel="noopener noreferrer">${escape(shopName(source.url))}</a>
-      ${availability(source, stockChange, true)}
-      ${entry.mode === 'recurring' && !days ? '<span>Opakovaně</span>' : ''}
+      <a href="${escape(source.url)}" data-shop="${id}" target="_blank" rel="noopener noreferrer">${escape(shop)}</a>
+      ${alzaPriceVerified ? '<span class="verified-price">Cena ověřena</span>' : availability(source, stockChange, true)}
       ${days ? `<button type="button" class="text-button mute-button" data-action="unmute" data-id="${id}" aria-label="Obnovit upozornění pro ${name}; pozastavena ještě ${days} dní">Ztlumeno · ${days} d</button>` : ''}
     </div>
     <div class="product-price">

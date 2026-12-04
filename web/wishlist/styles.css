@@ -602,7 +602,8 @@ summary:hover { color: var(--accent-hover); text-decoration: underline; text-und
 }
 .item-meta a { color: inherit; text-decoration: none; }
 .item-meta a:hover { color: var(--accent); text-decoration: underline; }
-.item-meta .stock::before {
+.item-meta :is(.stock, .verified-price)::before {
+  display: inline-block;
   width: auto;
   height: auto;
   margin-inline-end: .25rem;
@@ -630,7 +631,15 @@ summary:hover { color: var(--accent-hover); text-decoration: underline; text-und
 .stock.in_stock, .stock-event.in_stock { color: var(--success); }
 .stock:is(.out_of_stock, .limited, .discontinued) { color: var(--warning); }
 .stock-event { font-weight: 660; }
-.price-change { font-size: .8125rem; font-weight: 660; font-variant-numeric: tabular-nums; }
+.price-change {
+  display: inline-flex;
+  align-items: baseline;
+  gap: .25em;
+  font-size: .8125rem;
+  font-weight: 660;
+  font-variant-numeric: tabular-nums;
+}
+.price-change .icon { align-self: start; width: 1.15em; height: 1.15em; margin-block-start: .1em; stroke-width: 2.5; }
 .price-change.drop { color: var(--success); }
 .price-change.rise { color: var(--danger); }
 .row-actions {
@@ -665,6 +674,23 @@ summary:hover { color: var(--accent-hover); text-decoration: underline; text-und
   border-radius: var(--radius);
   background: var(--surface);
   box-shadow: 0 .25rem .75rem rgb(27 39 29 / .16);
+}
+@supports (interactivity: inert) and selector(details::details-content) {
+  @media (prefers-reduced-motion: no-preference) {
+    .product-group[open] > .group-content {
+      transition: grid-template-rows var(--reveal), overflow 0s var(--feedback) allow-discrete;
+    }
+    .product-group[open] > .group-content:has(.row-menu[open], :focus-visible) { transition-delay: 0s; }
+    .row-menu::details-content { transition: content-visibility var(--feedback) allow-discrete; }
+    .row-menu[open]::details-content { transition: content-visibility var(--reveal) allow-discrete; }
+    .row-menu-panel { transition: opacity var(--feedback), translate var(--feedback); }
+    .row-menu[open] > .row-menu-panel { transition: opacity var(--reveal), translate var(--reveal); }
+    .row-menu:not([open]) > .row-menu-panel {
+      opacity: 0;
+      translate: 0 -.3rem;
+      interactivity: inert;
+    }
+  }
 }
 .row-menu-panel button {
   display: flex;
