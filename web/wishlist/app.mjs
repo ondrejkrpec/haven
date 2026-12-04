@@ -262,9 +262,10 @@ function render() {
   renderMarkup(rows, [...groups].map(([category, rows]) => `<details class="product-group" id="category-${CATEGORIES.indexOf(category)}"
     data-category="${escape(category)}"${collapsedCategories.has(category) ? '' : ' open'}>
     <summary class="group-heading" id="category-heading-${CATEGORIES.indexOf(category)}">
-      <span>${escape(category)}</span><span class="group-count">${numberFormat.format(rows.length)}</span>${icon('chevron')}
+      ${escape(category)}${icon('chevron')}
     </summary>
-    <ul class="product-list" role="list">${rows.join('')}</ul></details>`).join(''), '#list-title');
+    <div class="group-content"><ul class="product-list" role="list">${rows.join('')}</ul></div>
+  </details>`).join(''), '#list-title');
   if (rendered.get(rows) !== previousRows) listPhotoWait?.update();
   $('#list-content').setAttribute('aria-busy', String(loading));
   const title = loadError ? 'Přehled se nepodařilo načíst' :
@@ -1792,7 +1793,9 @@ async function loadInbox(before = null, interactive = false) {
 }
 
 function showInbox(open, focus = true) {
-  $('#notifications-panel').hidden = !open;
+  const panel = $('#notifications-panel');
+  panel.inert = !open;
+  panel.hidden = !open;
   $('#notifications-toggle').setAttribute('aria-expanded', String(open));
   if (open) {
     inboxFailed = false;

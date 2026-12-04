@@ -350,7 +350,26 @@ def main():
                     expect(page.get_by_text("Znovu skladem")).to_be_visible()
                     expect(page.get_by_text("Zlevnilo o")).to_be_visible()
                     heading = page.locator(".group-heading").filter(has_text="Domácnost")
-                    expect(heading).to_contain_text("2")
+                    expect(heading).to_have_text("Domácnost")
+                    if page.evaluate("CSS.supports('selector(details::details-content)')"):
+                        heights = heading.evaluate("""async heading => {
+                            const group = heading.parentElement;
+                            const content = group.querySelector('.group-content');
+                            const open = group.offsetHeight;
+                            heading.click();
+                            const transition = content.getAnimations().find(animation =>
+                                animation.transitionProperty === 'grid-template-rows');
+                            transition.pause();
+                            await transition.ready;
+                            transition.currentTime = transition.effect.getTiming().duration / 2;
+                            const middle = group.offsetHeight;
+                            transition.finish();
+                            const closed = group.offsetHeight;
+                            heading.click();
+                            await Promise.all(group.getAnimations({subtree:true}).map(animation => animation.finished));
+                            return {open, middle, closed};
+                        }""")
+                        assert heights["closed"] < heights["middle"] < heights["open"], heights
                     kettle_row = page.locator(".product-row").filter(has_text="Testovací konvice")
                     heading.focus()
                     page.keyboard.press("Space")
@@ -569,11 +588,21 @@ def main():
                     stock_watch.click()
                     expect(stock_watch).to_have_text("Zapnout hlídání skladu")
                     expect(page.locator("#watch-stop")).to_have_count(0)
-                    page.locator("#notifications-toggle").click()
+                    inbox_toggle = page.locator("#notifications-toggle")
+                    inbox_panel = page.locator("#notifications-panel")
+                    inbox_toggle.click()
+                    expect(inbox_toggle).to_have_attribute("aria-expanded", "true")
+                    expect(page.locator("#notifications-title")).to_be_focused()
+                    page.keyboard.press("Escape")
+                    expect(inbox_toggle).to_have_attribute("aria-expanded", "false")
+                    expect(inbox_toggle).to_be_focused()
+                    expect(inbox_panel).to_have_attribute("inert", "")
+                    expect(inbox_panel).to_be_hidden()
+                    inbox_toggle.click()
                     alert = page.locator(".alert-row")
                     expect(alert).to_contain_text("Znovu skladem · momenti.cz")
                     alert.click()
-                    expect(page.locator("#notifications-panel")).to_be_hidden()
+                    expect(inbox_panel).to_be_hidden()
                     audit("detail-with-history")
                     page.locator("#history-info").click()
                     expect(page.locator("#info-dialog")).to_be_visible()
