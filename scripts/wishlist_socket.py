@@ -115,14 +115,21 @@ class PeerServer:
     async def respond(self, request):
         raise NotImplementedError
 
+    def allows_peer(self, uid):
+        return uid == self.ingress_uid
+
+    async def respond_to_peer(self, request, uid):
+        return await self.respond(request)
+
     async def _serve(self, reader, writer):
         try:
             async with asyncio.timeout(self.deadline):
-                if peer_uid(writer.get_extra_info("socket")) != self.ingress_uid:
+                uid = peer_uid(writer.get_extra_info("socket"))
+                if not self.allows_peer(uid):
                     await write_frame(writer, self.response(None, "denied"))
                     return
                 request = await read_frame(reader)
-                response = await self.respond(request)
+                response = await self.respond_to_peer(request, uid)
                 await write_frame(writer, response, limit=self.response_limit)
         except (ValueError, TypeError, OverflowError, RecursionError, asyncio.IncompleteReadError):
             try:

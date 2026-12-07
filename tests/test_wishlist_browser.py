@@ -10,12 +10,12 @@ import socket
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from scripts.wishlist_alza import public_offer
-from scripts.wishlist_browser import BrowserServer, validate_admission
+from scripts.wishlist_browser import BrowserServer, validate_admission, validate_browser_result
 from scripts.wishlist_collector import request, validate_endpoint
-from scripts.wishlist_egress import Broker, authority
+from scripts.wishlist_egress import Broker, VILGAIN_VERIFICATION_HOST, authority
 from scripts.wishlist_extract import ExtractionError
 from scripts import wishlist_process as processes
 from scripts import wishlist_egress as egress
@@ -92,12 +92,28 @@ class ContractTests(unittest.TestCase):
     def test_connect_authority_is_not_a_general_proxy(self):
         valid = b"CONNECT www.alza.cz:443 HTTP/1.1\r\nHost: www.alza.cz:443\r\n\r\n"
         self.assertEqual(authority(valid), "www.alza.cz")
+        for host in ("vilgain.cz", VILGAIN_VERIFICATION_HOST):
+            self.assertEqual(authority(valid.replace(b"www.alza.cz", host.encode())), host)
         for raw in (valid.replace(b"www.alza.cz", b"127.0.0.1"), valid.replace(b":443", b":80"),
                     valid.replace(b"Host: www.alza.cz:443", b"Host: other.example:443"),
                     valid.replace(b"CONNECT", b"GET"), valid + b"x" * 8192,
                     b"CONNECT www.alza.cz:443 HTTP/1.1\r\nHost: www.alza.cz:443\r\nHost: www.alza.cz:443\r\n\r\n"):
             with self.assertRaises(ValueError):
                 authority(raw)
+
+    def test_vilgain_preview_requires_a_product_url_and_same_variant_response(self):
+        command = {"protocol_version": 1, "operation": "browser.preview", "url": "https://vilgain.cz/synthetic"}
+        self.assertEqual(validate_admission(command), "vilgain.cz")
+        for url in (URL, "https://vilgain.cz/", "https://vilgain.cz/synthetic?checkout=yes"):
+            with self.assertRaises(ValueError):
+                validate_admission(command | {"url": url})
+        result = {"status": "ok", "reason": "structured_offer_candidate", "http_status": 200, "retry_after": 0,
+                  "offer": {"name": "Synthetic", "sku": "10001", "price": "12.00", "currency": "CZK",
+                            "availability": "in_stock", "conditions_verification": "not_verified"},
+                  "variant_url": "https://vilgain.cz/synthetic/small-10001"}
+        validate_browser_result(result, command)
+        with self.assertRaises(ValueError):
+            validate_browser_result(result | {"variant_url": "https://vilgain.cz/other/small-10001"}, command)
 
 
 class EgressTests(unittest.IsolatedAsyncioTestCase):
@@ -168,6 +184,18 @@ class EgressTests(unittest.IsolatedAsyncioTestCase):
 
 
 class WorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_vilgain_preview_peer_cannot_submit_collection_jobs(self):
+        server = BrowserServer({"socket": "/tmp/not-used.sock", "socket_gid": 2001, "client_uid": 2002,
+                                "preview_uid": 2003}, None)
+        command = {"protocol_version": 1, "operation": "browser.preview", "url": "https://vilgain.cz/synthetic"}
+        server.respond = AsyncMock(return_value={"result": "synthetic"})
+        self.assertTrue(server.allows_peer(2003))
+        self.assertFalse(server.allows_peer(2004))
+        self.assertEqual((await server.respond_to_peer(admission(), 2003))["code"], "denied")
+        self.assertEqual((await server.respond_to_peer(command, 2002))["code"], "denied")
+        server.respond.assert_not_awaited()
+        self.assertEqual(await server.respond_to_peer(command, 2003), {"result": "synthetic"})
+
     async def test_real_browser_socket_returns_validated_worker_output_and_checks_server_identity(self):
         with tempfile.TemporaryDirectory(prefix="hw3-bs-") as temporary:
             root = Path(temporary)

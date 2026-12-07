@@ -10,7 +10,7 @@ import signal
 import sys
 from uuid import uuid4
 
-from scripts.wishlist_collection import JOB_KEYS, validate_result
+from scripts.wishlist_collection import JOB_KEYS, VILGAIN_ADAPTER, validate_result
 from scripts.wishlist_fetch import failure
 from scripts.wishlist_media import IMAGE_FRAME_LIMIT
 from scripts.wishlist_protocol import MAX_FRAME, close_writer, decode, peer_uid, read_frame, write_frame
@@ -29,18 +29,24 @@ class CollectionServer(PeerServer):
 
 def validate_endpoint(config):
     if (not isinstance(config, dict) or not {"socket", "service_uid"} <= set(config)
-            or set(config) - {"socket", "service_uid", "browser"}
+            or set(config) - {"socket", "service_uid", "browser", "vilgain_browser"}
             or type(config["service_uid"]) is not int or not 1 <= config["service_uid"] < 2**31):
         raise ValueError("collector_endpoint")
     socket_path(config["socket"])
-    if "browser" in config:
-        browser = config["browser"]
+    for key in ("browser", "vilgain_browser"):
+        if key not in config:
+            continue
+        browser = config[key]
         if not isinstance(browser, dict) or set(browser) != {"socket", "service_uid"}:
             raise ValueError("collector_browser_endpoint")
         validate_endpoint(browser)
         if browser["socket"] == config["socket"] or browser["service_uid"] == config["service_uid"]:
             raise ValueError("collector_browser_separation")
     return config
+
+
+def vilgain_needs_browser(result):
+    return result["http_status"] == 202 and not result["retry_after"]
 
 
 async def request(endpoint, message, *, timeout=5):
@@ -119,6 +125,15 @@ async def collect(endpoint, *, maximum=20, fetcher=run_fetch):
             validate_result(result)
         else:
             result = await fetcher(admission)
+            if ("vilgain_browser" in endpoint and admission["job"]["adapter"] == VILGAIN_ADAPTER
+                    and vilgain_needs_browser(result)):
+                try:
+                    candidate = await request(endpoint["vilgain_browser"], {"protocol_version": 1,
+                        "operation": "browser.fetch", "url": admission["url"], "job": admission["job"]}, timeout=70)
+                    validate_result(candidate, shop="vilgain.cz")
+                    result = candidate
+                except (OSError, EOFError, ValueError, TimeoutError):
+                    pass  # Keep the direct result and complete the existing lease.
         response = await request(endpoint, {"protocol_version": 1, "operation": "collection.complete",
                                             "job": admission["job"], "result": result})
         # Network reads have no purchase side effects. Lost completions reconcile by lease expiry.

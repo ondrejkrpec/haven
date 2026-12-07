@@ -40,9 +40,12 @@ export async function bootstrap() {
 }
 export async function command(operation, arguments_, id = requestId(), retry = true, signal) {
   if (!csrf) await bootstrap();
+  const vilgainPreview = operation === 'preview' && URL.canParse(arguments_.url) &&
+    new URL(arguments_.url).hostname === 'vilgain.cz';
   const response = await http('command', {method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},
     body:JSON.stringify({protocol_version:1,operation:'web.'+operation,arguments:arguments_,request_id:id}),
-    signal,timeout:operation === 'find_offers' ? 30000 : operation === 'preview_category' ? 17000 : 12000});
+    signal,timeout:vilgainPreview ? 40000 : operation === 'find_offers' ? 30000 :
+      operation === 'preview_category' ? 17000 : 12000});
   if (response.code === 'csrf_expired' && retry && !signal?.aborted) {
     await bootstrap();
     return command(operation,arguments_,id,false,signal);

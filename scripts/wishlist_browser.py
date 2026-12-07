@@ -1,4 +1,4 @@
-"""Fresh sandboxed Chromium/Xvfb for Alza, with peer-authenticated bounded egress."""
+"""Fresh sandboxed Chromium with peer-authenticated bounded egress."""
 
 import argparse
 import asyncio
@@ -14,39 +14,67 @@ import tempfile
 from urllib.parse import urlsplit
 
 from scripts.wishlist_alza import public_offer
-from scripts.wishlist_collection import JOB_KEYS, validate_result
-from scripts.wishlist_egress import HOSTS, tunnel
+from scripts.wishlist_collection import JOB_KEYS, VILGAIN_ADAPTER, validate_result
+from scripts.wishlist_egress import ALZA_HOSTS, VILGAIN_HOSTS, VILGAIN_VERIFICATION_HOST, tunnel
 from scripts.wishlist_extract import MAX_BYTES, identity
-from scripts.wishlist_fetch import failure
+from scripts.wishlist_fetch import failure, offer_result, retry_delay
 from scripts.wishlist_protocol import MAX_FRAME, close_writer, decode, peer_uid
 from scripts.wishlist_process import clean_managed_group, descendants, kill_snapshot, managed_group, process_start
 from scripts.wishlist_socket import PeerServer, socket_path
+from scripts import wishlist_vilgain
 
 WORKER_DEADLINE = 65
 
 
 def validate_admission(request):
-    if (not isinstance(request, dict) or set(request) != {"protocol_version", "operation", "url", "job"}
-            or type(request["protocol_version"]) is not int or request["protocol_version"] != 1
-            or request["operation"] != "browser.fetch" or not isinstance(request["job"], dict)
-            or set(request["job"]) != JOB_KEYS or not isinstance(request["url"], str)
-            or request["job"]["adapter"] != "alza-public-price-v1"
-            or hashlib.sha256(request["url"].encode()).hexdigest() != request["job"]["url_sha256"]):
+    if (not isinstance(request, dict)
+            or type(request.get("protocol_version")) is not int or request["protocol_version"] != 1
+            or not isinstance(request.get("url"), str) or not 1 <= len(request["url"]) <= 4096):
         raise ValueError("browser_request")
-    parsed = urlsplit(request["url"])
-    if (parsed.scheme != "https" or parsed.hostname != "www.alza.cz" or parsed.port not in (None, 443)
+    url = request["url"]
+    operation = request.get("operation")
+    keys = {"protocol_version", "operation", "url"}
+    if operation == "browser.preview" and set(request) == keys:
+        shop = wishlist_vilgain.SHOP
+    elif operation == "browser.fetch" and set(request) == keys | {"job"}:
+        job = request["job"]
+        if (not isinstance(job, dict) or set(job) != JOB_KEYS
+                or hashlib.sha256(url.encode()).hexdigest() != job["url_sha256"]):
+            raise ValueError("browser_request")
+        shop = {"alza-public-price-v1": "www.alza.cz", VILGAIN_ADAPTER: wishlist_vilgain.SHOP}.get(job["adapter"])
+    else:
+        raise ValueError("browser_request")
+    parsed = urlsplit(url)
+    if (shop is None or parsed.scheme != "https" or parsed.hostname != shop or parsed.port not in (None, 443)
             or parsed.username is not None or parsed.password is not None or parsed.fragment
-            or "\\" in request["url"] or any(ord(c) <= 32 or ord(c) == 127 for c in request["url"])):
+            or "\\" in url or any(ord(c) <= 32 or ord(c) == 127 for c in url)):
         raise ValueError("browser_destination")
-    identity(request["url"])
+    if shop == wishlist_vilgain.SHOP:
+        wishlist_vilgain.product_path(url)
+    else:
+        identity(url)
+    return shop
+
+
+def validate_browser_result(result, request):
+    preview = request["operation"] == "browser.preview"
+    validate_result({key: value for key, value in result.items() if not (preview and key == "variant_url")},
+                    shop=urlsplit(request["url"]).hostname)
+    if preview and "variant_url" in result:
+        base, sku = wishlist_vilgain.product_path(request["url"])
+        if (result["status"] != "ok" or sku is not None or wishlist_vilgain.product_path(result["variant_url"])
+                != (base, result["offer"]["sku"])):
+            raise ValueError("browser_variant")
 
 
 def load_config(path):
     with path.open("rb") as stream:
         config = decode(stream.read(MAX_FRAME + 1))
-    if (set(config) != {"socket", "socket_gid", "client_uid", "egress_socket", "egress_uid", "python", "chromium", "xvfb", "xauth"}
+    uid_keys = {"socket_gid", "client_uid", "egress_uid"}
+    keys = {"socket", "egress_socket", "python", "chromium", "xvfb", "xauth"} | uid_keys
+    if (not keys <= set(config) or set(config) - keys - {"preview_uid"}
             or any(type(config[key]) is not int or not 1 <= config[key] < 2**31
-                   for key in ("socket_gid", "client_uid", "egress_uid"))):
+                   for key in config.keys() & (uid_keys | {"preview_uid"}))):
         raise ValueError("browser_config")
     for key in ("socket", "egress_socket"):
         socket_path(config[key])
@@ -75,7 +103,10 @@ async def bridge(config, reader, writer):
 
 async def render(config, admission):
     from playwright.async_api import async_playwright
-    validate_admission(admission)
+    shop = validate_admission(admission)
+    vilgain = shop == wishlist_vilgain.SHOP
+    preview = admission["operation"] == "browser.preview"
+    hosts = VILGAIN_HOSTS if vilgain else ALZA_HOSTS
     tasks = set()
 
     def connected(reader, writer):
@@ -90,8 +121,8 @@ async def render(config, admission):
     display_process = None
     display_reader = None
     try:
-        async with asyncio.timeout(60), AsyncExitStack() as stack:
-            temporary = stack.enter_context(tempfile.TemporaryDirectory(prefix="haven-alza-"))
+        async with asyncio.timeout(25 if preview else 60), AsyncExitStack() as stack:
+            temporary = stack.enter_context(tempfile.TemporaryDirectory(prefix="haven-browser-"))
             root = Path(temporary)
             for name in ("home", "cache", "tmp"):
                 (root / name).mkdir(mode=0o700)
@@ -141,23 +172,30 @@ async def render(config, admission):
                         await route.close()
                     await context.route_web_socket("**/*", block_websocket)
                     page = await context.new_page()
-                    target = identity(admission["url"])
+                    url = admission["url"]
+                    target = identity(url)
 
                     async def route_request(route):
                         request = route.request
                         parsed = urlsplit(request.url)
-                        allowed = (request.method in ("GET", "HEAD") and parsed.scheme == "https"
-                            and parsed.hostname in HOSTS and parsed.port in (None, 443)
+                        allowed = (parsed.scheme == "https" and parsed.hostname in hosts and parsed.port in (None, 443)
                             and parsed.username is None and parsed.password is None)
                         if request.is_navigation_request() and request.frame == page.main_frame:
-                            allowed = allowed and identity(request.url) == target
+                            allowed = allowed and request.method == "GET" and identity(request.url) == target
+                        elif parsed.hostname == VILGAIN_VERIFICATION_HOST:
+                            allowed = allowed and request.method in ("GET", "HEAD", "POST") and request.resource_type in (
+                                "script", "fetch", "xhr")
+                        else:
+                            allowed = allowed and request.method in ("GET", "HEAD")
                         if allowed:
                             await route.continue_()
                         else:
                             await route.abort()
 
                     await context.route("**/*", route_request)
-                    response = await page.goto(admission["url"], wait_until="domcontentloaded", timeout=30000)
+                    if vilgain:
+                        return await render_vilgain(page, url, preview=preview)
+                    response = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
                     status = response.status if response is not None else None
                     if status in (401, 403, 429):
                         return failure("source_http_" + str(status), status="blocked", http_status=status)
@@ -169,7 +207,7 @@ async def render(config, admission):
                     html = await page.content()
                     if len(html.encode()) > MAX_BYTES:
                         return failure("document_limit", http_status=200)
-                    offer = public_offer(html, admission["url"])
+                    offer = public_offer(html, url)
                     return {"status": "ok", "reason": "structured_offer_candidate", "http_status": 200,
                             "retry_after": 0, "offer": offer}
                 finally:
@@ -191,12 +229,60 @@ async def render(config, admission):
                 await display_process.wait()
 
 
+async def render_vilgain(page, url, *, preview):
+    from playwright.async_api import TimeoutError as BrowserTimeout
+
+    next_document = asyncio.get_running_loop().create_future()
+
+    def observe(response):
+        if (response.status != 202 and not next_document.done() and response.request.is_navigation_request()
+                and response.request.frame == page.main_frame and identity(response.url) == identity(url)):
+            next_document.set_result(response)
+
+    page.on("response", observe)
+    try:
+        response = await page.goto(url, wait_until="commit", timeout=12000)
+        if response is None or identity(response.url) != identity(url):
+            return failure("redirect_denied")
+        retry = retry_delay(response.headers.get("retry-after"))
+        if response.status == 202 and response.headers.get("x-amzn-waf-action") == "challenge" and not retry:
+            try:
+                # The stock browser executes the interstitial and reloads the same public page.
+                response = await asyncio.wait_for(next_document, 13)
+            except TimeoutError:
+                return failure("source_http_error", http_status=202)
+            retry = retry_delay(response.headers.get("retry-after"))
+        if response.status in (401, 403, 429):
+            return failure("source_http_" + str(response.status), status="blocked", http_status=response.status,
+                           retry_after=retry)
+        if response.status != 200:
+            return failure("source_http_error", http_status=response.status, retry_after=retry)
+        body = await response.body()
+        if len(body) > MAX_BYTES:
+            return failure("document_limit", http_status=200)
+        return offer_result(wishlist_vilgain.public_offer(body, url), VILGAIN_ADAPTER, wishlist_vilgain.SHOP,
+                            preview=preview, retry_after=retry)
+    except BrowserTimeout:
+        return failure("fetch_timeout")
+    finally:
+        page.remove_listener("response", observe)
+
+
 class BrowserServer(PeerServer):
     def __init__(self, config, config_path):
         super().__init__(config["socket"], ingress_uid=config["client_uid"], socket_gid=config["socket_gid"], max_connections=2)
         self.config, self.config_path = config, config_path
         self.deadline = 75  # Fixed browser-only budget; normal W2/W5 deadlines remain unchanged.
         self.busy = False
+
+    def allows_peer(self, uid):
+        return super().allows_peer(uid) or uid == self.config.get("preview_uid")
+
+    async def respond_to_peer(self, request, uid):
+        operation = "browser.fetch" if uid == self.ingress_uid else "browser.preview"
+        if not isinstance(request, dict) or request.get("operation") != operation:
+            return self.response(None, "denied")
+        return await self.respond(request)
 
     async def respond(self, request):
         validate_admission(request)
@@ -224,7 +310,7 @@ class BrowserServer(PeerServer):
             if process.returncode != 0:
                 return failure("network_failed")
             result = decode(output)
-            validate_result(result)
+            validate_browser_result(result, request)
             return result
         except TimeoutError:
             return failure("fetch_timeout")
@@ -268,14 +354,19 @@ def main(argv=None):
     try:
         config = load_config(args.config)
         if args.mode == "serve":
-            if not managed_group() or len({os.geteuid(), config["client_uid"], config["egress_uid"]}) != 3:
+            roles = [os.geteuid(), config["client_uid"], config["egress_uid"]]
+            if "preview_uid" in config:
+                roles.append(config["preview_uid"])
+            if not managed_group() or len(set(roles)) != len(roles):
                 raise ValueError("browser_managed_cgroup_required")
             asyncio.run(serve(config, args.config))
         else:
             admission = decode(sys.stdin.buffer.read(MAX_FRAME + 1))
             try:
                 result = asyncio.run(render(config, admission))
-                validate_result(result)
+                validate_browser_result(result, admission)
+            except TimeoutError:
+                result = failure("fetch_timeout")
             except Exception:
                 result = failure("offer_unverified")
             print(json.dumps(result))

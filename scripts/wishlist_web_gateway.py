@@ -173,7 +173,11 @@ class Application:
         if not slots.acquire(blocking=False):
             return {"code": "ok", "data": {"status": "retry_later"}}
         try:
-            result = self.preview_transport(endpoint, request, timeout=16 if category else 10)
+            timeout = 16 if category else 10
+            url = request["arguments"].get("url")
+            if not category and isinstance(url, str) and urlsplit(url).hostname == "vilgain.cz":
+                timeout = 37
+            result = self.preview_transport(endpoint, request, timeout=timeout)
             data = result.get("data")
             if not category and isinstance(data, dict) and (barcode := data.pop("gtin", None)):
                 self.lookup_duplicate(request, data, barcode)

@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 from scripts.wishlist_discovery import links
@@ -27,6 +27,28 @@ def request(url):
 
 
 class PreviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_vilgain_browser_only_follows_202_without_retry_after(self):
+        url = "https://vilgain.cz/synthetic"
+        browser = {"socket": "/tmp/not-used-browser.sock", "service_uid": 2001}
+        fallback = {"status": "ok", "reason": "structured_offer_candidate", "http_status": 200, "retry_after": 0,
+                    "offer": {"name": "Synthetic", "sku": "10001", "price": "12.00", "currency": "CZK",
+                              "availability": "in_stock", "conditions_verification": "not_verified"},
+                    "variant_url": url + "/small-10001"}
+        for status, delay, expected in ((202, 0, "ready"), (202, 10, "retry_later"), (403, 0, "unavailable")):
+            direct = AsyncMock(return_value={"status": "failed", "http_status": status, "retry_after": delay})
+            server = PreviewServer("/tmp/not-used.sock", ingress_uid=1000, fetcher=direct, vilgain_browser=browser)
+            with patch("scripts.wishlist_product_preview.socket_request", new_callable=AsyncMock) as fetch_browser:
+                fetch_browser.return_value = fallback
+                result = await server.respond(request(url))
+            self.assertEqual(result["data"]["status"], expected)
+            if expected == "ready":
+                fetch_browser.assert_awaited_once_with(browser, {"protocol_version": 1, "operation": "browser.preview",
+                                                                "url": url}, timeout=27)
+                self.assertEqual(result["data"]["variant_url"], fallback["variant_url"])
+                self.assertFalse(result["committed"])
+            else:
+                fetch_browser.assert_not_awaited()
+
     def test_public_catalog_links_allow_only_reviewed_product_urls(self):
         def result(url):
             return {"url": url, "price": -100}

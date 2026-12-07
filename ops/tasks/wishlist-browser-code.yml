@@ -1,0 +1,12 @@
+---
+- name: Install only the isolated worker's public modules
+  ansible.builtin.copy:
+    src: "../scripts/{{ item }}.py"
+    dest: "/opt/haven-wishlist-browser/app/scripts/{{ item }}.py"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [wishlist_alza, wishlist_alza_history, wishlist_browser, wishlist_collection, wishlist_contract,
+         wishlist_discovery, wishlist_domain, wishlist_egress, wishlist_extract, wishlist_fetch,
+         wishlist_intimissimi, wishlist_media, wishlist_offer_search, wishlist_price_watch, wishlist_process,
+         wishlist_protocol, wishlist_socket, wishlist_store, wishlist_vilgain, wishlist_web_domain]

@@ -4,6 +4,12 @@ Initial pilot, 2026-11-13: the separate browser passed UID/file restrictions, pr
 
 This implements the path demonstrated by the historical link:wishlist-browser-feasibility.adoc[headed/Xvfb experiment]. The optional browser endpoint provides a second source path; it does not guarantee access from every network. There is no CAPTCHA interaction, stealth plugin, modified browser identity, account login or reuse of the owner's browser/session.
 
+== Optional Vilgain browser fallback
+
+On an installation with the pinned browser runtime already prepared, set `haven_wishlist_vilgain_browser_enabled: true` in the private wishlist web deployment variables. The existing guarded web playbook installs the isolated code, admits the preview UID for Vilgain preview requests and points the collector at the Vilgain fallback. The collector continues to bind every browser job to the original URL and domain lease. The preview has its own read-only request and cannot submit collection jobs. The Alza source setting is independent.
+
+Vilgain requests use the product origin and its observed AWS WAF verification host. The site can run its standard JavaScript interstitial in Chromium. The main navigation stays on the exact product, and the worker accepts a product response only after the usual price, currency and variant checks. The browser and egress service retain their UID and network isolation, request and resource limits, and TLS validation. A change to the verification host requires a fresh source check and a reviewed allowlist update.
+
 == Data flow and trust
 
 `haven-collector` still obtains jobs from the sole domain writer. For adapter `alza-public-price-v1`, its explicit optional `browser` endpoint selects `haven-wishlist-browser.service`; other shops retain the bounded direct fetch worker. The browser authenticates the collector UID before reading the strict JSON frame; the collector verifies the browser service UID before sending. Every browser request binds the exact Alza URL and job digest. Domain completion still rechecks job/attempt, generation, entry version, lease and owner-scoped offer.
