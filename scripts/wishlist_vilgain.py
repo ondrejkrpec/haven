@@ -53,12 +53,26 @@ def has_class(node, name):
     return name in (node.attrs.get("class") or "").split()
 
 
+def visible_price(node):
+    tips = [child for child in node.children
+            if isinstance(child, Node) and child.tag == "button" and has_class(child, "price-tip")
+            and "data-price-tooltip" in child.attrs]
+    if not tips:
+        return node.text()
+    tip = unique(tips)
+    for child in node.children:
+        if child is tip or (isinstance(child, Node) and child.tag == "span" and has_class(child, "sr-only")):
+            continue
+        require(not (child.text() if isinstance(child, Node) else child).strip())
+    return tip.text()
+
+
 def display_prices(scope):
     prices = []
     for node in descendants(scope):
         if has_class(node, "c-variant-picker-item__price--main"):
             price = re.fullmatch(r"([0-9]{1,9}|[0-9]{1,3}(?: [0-9]{3})+)(?:,([0-9]{1,2}))? Kč",
-                                 " ".join(node.text().split()))
+                                 " ".join(visible_price(node).split()))
             require(price is not None)
             whole, fraction = price.groups()
             prices.append(amount(whole.replace(" ", "") + ("." + fraction if fraction else "")))

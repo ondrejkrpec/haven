@@ -25,7 +25,7 @@ VILGAIN_VARIANT = VILGAIN + "/small-10001"
 
 
 def vilgain_page(*, offers=None, price="249,90 Kč", selected="/synthetic/small-10001",
-                 watch=False, dropdown=False, picture=None):
+                 watch=False, dropdown=False, picture=None, sku="10001"):
     if offers is None:
         offers = [product(url=VILGAIN_VARIANT)["offers"],
                   product(url=VILGAIN + "/large-10002", price="399")["offers"]]
@@ -35,18 +35,18 @@ def vilgain_page(*, offers=None, price="249,90 Kč", selected="/synthetic/small-
     price_html = f'<span class="c-variant-picker-item__price--main">{price}</span>' if price else ""
     control = "watchdog__button" if watch else "buycontrol-cart"
     if dropdown:
-        picker = f'''<div hidden id="chooseVariant-variant-template-10001">{price_html}</div>
+        picker = f'''<div hidden id="chooseVariant-variant-template-{sku}">{price_html}</div>
           <select data-variant-select-parent="group" data-input-sync-init>
-            <option value="10001" selected data-custom-properties="{data}">Small</option></select>'''
+            <option value="{sku}" selected data-custom-properties="{data}">Small</option></select>'''
     else:
-        picker = f'''<label><input type="radio" value="10001" data-variant-select-parent="group"
+        picker = f'''<label><input type="radio" value="{sku}" data-variant-select-parent="group"
           checked data-input-sync-init data-custom-properties="{data}">
           <s>799 Kč</s>{price_html}</label>'''
     metadata = (f'<meta property="og:title" content="Synthetic small">'
                 f'<meta property="og:image" content="{picture}">') if picture else ""
     return (page(record) + f'''<link rel="canonical" href="{VILGAIN}">{metadata}
       <div id="snippet--chooseVariant">{picker}</div>
-      <div id="snippet-chooseVariant-buyVariant-10001">
+      <div id="snippet-chooseVariant-buyVariant-{sku}">
         <button class="{control}">Action: Synthetic small</button></div>''').encode()
 
 
@@ -245,6 +245,24 @@ class FetchTests(unittest.TestCase):
             with self.responses() as (_, connect):
                 self.assertEqual(fetch.fetch(url, adapter)["reason"], "offer_unverified")
                 connect.assert_not_called()
+
+    def test_vilgain_multipack_matches_the_displayed_total_without_counting_tooltip_text(self):
+        url = VILGAIN + "/4x10001"
+        single = product(url=VILGAIN_VARIANT, price="41")["offers"]
+        pack = product(url=url, price="164")["offers"]
+        tip = ('<button class="price-tip" data-price-tooltip title="180 Kč, 41 Kč za kus">164 Kč</button>'
+               '<span class="sr-only">Aktuální cena 164 Kč. Původní cena 180 Kč. Cena za kus 41 Kč.</span>')
+        html = vilgain_page(offers=[single, pack], price=tip, selected="/synthetic/4x10001", sku="4x10001")
+        for preview in (False, True):
+            with self.responses((200, {"Content-Type": "text/html"}, html)):
+                offer = fetch.fetch(url, fetch.VILGAIN_ADAPTER, preview=preview)["offer"]
+                self.assertEqual((offer["sku"], offer["price"], offer["availability"]),
+                                 ("4x10001", "164.00", "in_stock"))
+        for markup in (tip.replace(">164 Kč</button>", ">41 Kč</button>"), tip + " jen pro členy",
+                       tip + '<button class="price-tip" data-price-tooltip>164 Kč</button>'):
+            html = vilgain_page(offers=[single, pack], price=markup, selected="/synthetic/4x10001", sku="4x10001")
+            with self.responses((200, {"Content-Type": "text/html"}, html)):
+                self.assertEqual(fetch.fetch(url, fetch.VILGAIN_ADAPTER)["reason"], "offer_unverified")
 
     def test_structured_variant_extraction_is_not_a_verified_discount(self):
         html = page([product(url=URL.replace("two", "one"), price="1"), product(url=URL)]).encode()
