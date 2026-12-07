@@ -10,3 +10,11 @@
          wishlist_discovery, wishlist_domain, wishlist_egress, wishlist_extract, wishlist_fetch,
          wishlist_intimissimi, wishlist_media, wishlist_offer_search, wishlist_price_watch, wishlist_process,
          wishlist_protocol, wishlist_socket, wishlist_store, wishlist_vilgain, wishlist_web_domain]
+
+- name: Install the matching request schema used by the browser validators
+  ansible.builtin.copy:
+    src: ../schemas/wishlist-request-v1.schema.json
+    dest: /opt/haven-wishlist-browser/app/schemas/wishlist-request-v1.schema.json
+    owner: root
+    group: root
+    mode: '0644'

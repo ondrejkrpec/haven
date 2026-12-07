@@ -232,14 +232,6 @@
     - name: Install the browser code
       ansible.builtin.import_tasks: tasks/wishlist-browser-code.yml
 
-    - name: Install the public request shape used by imported validators
-      ansible.builtin.copy:
-        src: ../schemas/wishlist-request-v1.schema.json
-        dest: /opt/haven-wishlist-browser/app/schemas/wishlist-request-v1.schema.json
-        owner: root
-        group: root
-        mode: '0644'
-
     - name: Unpack only the checksum-verified public Chromium archive
       ansible.builtin.unarchive:
         src: "{{ haven_browser_chromium_archive }}"

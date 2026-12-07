@@ -24,6 +24,7 @@ FILES = (
     *(f"/usr/local/lib/haven-backup/scripts/{name}.py" for name in ("backup_runtime", "wishlist_store", "wishlist_operations", "wishlist_observability")),
     "/var/lib/haven-wishlist/config.json", "/etc/haven-wishlist-web.json",
     "/etc/haven-wishlist-browser/browser.json", "/etc/haven-wishlist-collector/config.json",
+    "/opt/haven-wishlist-browser/app/schemas/wishlist-request-v1.schema.json",
     *(f"/opt/haven-wishlist-browser/app/scripts/{module}.py" for module in
       ("wishlist_alza", "wishlist_alza_history", "wishlist_browser", "wishlist_collection", "wishlist_contract",
        "wishlist_discovery", "wishlist_domain", "wishlist_egress", "wishlist_extract", "wishlist_fetch",
