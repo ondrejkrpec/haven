@@ -229,15 +229,8 @@
         mode: '0755'
       loop: [app, app/scripts, app/schemas, chromium]
 
-    - name: Install only the isolated worker's public modules
-      ansible.builtin.copy:
-        src: "../scripts/{{ item }}.py"
-        dest: "{{ haven_browser_root }}/app/scripts/{{ item }}.py"
-        owner: root
-        group: root
-        mode: '0644'
-      loop: [wishlist_browser, wishlist_egress, wishlist_alza, wishlist_alza_history, wishlist_fetch, wishlist_collection,
-             wishlist_domain, wishlist_store, wishlist_contract, wishlist_extract, wishlist_media, wishlist_protocol, wishlist_socket, wishlist_process]
+    - name: Install the browser code
+      ansible.builtin.import_tasks: tasks/wishlist-browser-code.yml
 
     - name: Install the public request shape used by imported validators
       ansible.builtin.copy:

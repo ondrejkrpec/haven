@@ -10,8 +10,9 @@ import signal
 import time
 
 from scripts import wishlist_alza_history as alza_history
-from scripts.wishlist_collection import ADAPTERS
-from scripts.wishlist_collector import fetch_process, request, run_fetch_process, run_image_process
+from scripts.wishlist_collection import ADAPTERS, VILGAIN_ADAPTER, validate_result
+from scripts.wishlist_collector import fetch_process, request as socket_request
+from scripts.wishlist_collector import run_fetch_process, run_image_process, vilgain_needs_browser
 from scripts.wishlist_discovery import CATALOGS, MAX_RESULTS, product_link
 from scripts.wishlist_domain import source_host
 from scripts.wishlist_extract import gtin_key
@@ -22,8 +23,12 @@ from scripts.wishlist_socket import PeerServer
 
 class PreviewServer(PeerServer):
     def __init__(self, path, *, ingress_uid, fetcher=run_fetch_process, clock=time.monotonic, category_endpoint=None,
-                 image_fetcher=run_image_process, alza_history_enabled=False, catalog_fetcher=fetch_process):
+                 image_fetcher=run_image_process, alza_history_enabled=False, catalog_fetcher=fetch_process,
+                 vilgain_browser=None):
         super().__init__(path, ingress_uid=ingress_uid, deadline=25, max_connections=4, response_limit=IMAGE_FRAME_LIMIT)
+        if vilgain_browser is not None:
+            self.deadline = 36
+        self.vilgain_browser = vilgain_browser
         self.adapters = {host: adapter for host, adapter in ADAPTERS.items() if host != alza_history.SHOP}
         if alza_history_enabled:
             self.adapters[alza_history.SHOP] = alza_history.ADAPTER
@@ -47,7 +52,7 @@ class PreviewServer(PeerServer):
         if self.category_endpoint is None:
             return None
         try:
-            reply = await request(self.category_endpoint, {"name": name}, timeout=14.5)
+            reply = await socket_request(self.category_endpoint, {"name": name}, timeout=14.5)
             value = reply.get("category")
             return value if value in PRODUCT_CATEGORIES else None
         except (OSError, ValueError, TimeoutError, EOFError):
@@ -83,6 +88,14 @@ class PreviewServer(PeerServer):
         try:
             identity = {"identify": True} if host in CATALOGS else {}
             outcome = await self.fetcher({"url": url, "adapter": adapter}, timeout=8, preview=True, **identity)
+            if self.vilgain_browser is not None and adapter == VILGAIN_ADAPTER and vilgain_needs_browser(outcome):
+                try:
+                    candidate = await socket_request(self.vilgain_browser, {"protocol_version": 1,
+                        "operation": "browser.preview", "url": url}, timeout=27)
+                    validate_result({key: value for key, value in candidate.items() if key != "variant_url"}, shop=host)
+                    outcome = candidate
+                except (OSError, EOFError, ValueError, TimeoutError):
+                    pass
             delay = self.defer_host(host, outcome)
         finally:
             self.active_hosts.remove(host)
@@ -133,7 +146,7 @@ class PreviewServer(PeerServer):
         if self.category_endpoint is None:
             return None
         try:
-            reply = await request(self.category_endpoint, {"product_name": name}, timeout=8)
+            reply = await socket_request(self.category_endpoint, {"product_name": name}, timeout=8)
             return discovery_query(name, reply.get("query"))
         except (OSError, ValueError, TimeoutError, EOFError):
             return None
@@ -291,7 +304,7 @@ class PreviewServer(PeerServer):
                 self.image_locks[key] = lock, users - 1
 
 
-async def serve(path, ingress_uid, language_uid, *, alza_history_enabled=False):
+async def serve(path, ingress_uid, language_uid, *, alza_history_enabled=False, vilgain_browser_uid=None):
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -300,7 +313,10 @@ async def serve(path, ingress_uid, language_uid, *, alza_history_enabled=False):
         "socket": "/run/haven-wishlist-language/category/request.sock", "service_uid": language_uid,
     }
     server = PreviewServer(path, ingress_uid=ingress_uid, category_endpoint=category_endpoint,
-                           alza_history_enabled=alza_history_enabled)
+                           alza_history_enabled=alza_history_enabled,
+                           vilgain_browser=None if vilgain_browser_uid is None else {
+                               "socket": "/run/haven-wishlist-browser/request.sock", "service_uid": vilgain_browser_uid,
+                           })
     await server.start()
     try:
         await stopped.wait()
@@ -314,8 +330,10 @@ def main():
     parser.add_argument("--client-uid", required=True, type=int)
     parser.add_argument("--language-uid", type=int)
     parser.add_argument("--alza-history", action="store_true")
+    parser.add_argument("--vilgain-browser-uid", type=int)
     args = parser.parse_args()
-    asyncio.run(serve(args.socket, args.client_uid, args.language_uid, alza_history_enabled=args.alza_history))
+    asyncio.run(serve(args.socket, args.client_uid, args.language_uid, alza_history_enabled=args.alza_history,
+                      vilgain_browser_uid=args.vilgain_browser_uid))
 
 
 if __name__ == "__main__":

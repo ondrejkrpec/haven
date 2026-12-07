@@ -13,7 +13,10 @@ from scripts.wishlist_fetch import resolve
 from scripts.wishlist_protocol import MAX_FRAME, close_writer, decode, peer_uid
 from scripts.wishlist_socket import PeerServer
 
-HOSTS = frozenset({"www.alza.cz", "cdn.alza.cz", "image.alza.cz", "webapi.alza.cz", "c.alza.cz"})
+ALZA_HOSTS = frozenset({"www.alza.cz", "cdn.alza.cz", "image.alza.cz", "webapi.alza.cz", "c.alza.cz"})
+VILGAIN_VERIFICATION_HOST = "c64214f45c38.35bd5e00.eu-central-1.token.awswaf.com"
+VILGAIN_HOSTS = frozenset({"vilgain.cz", VILGAIN_VERIFICATION_HOST})
+HOSTS = ALZA_HOSTS | VILGAIN_HOSTS
 MAX_TUNNEL = 16 * 1024 * 1024
 MAX_WINDOW_BYTES = 64 * 1024 * 1024
 DEADLINE = 75

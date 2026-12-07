@@ -148,6 +148,10 @@
             haven_web_preview_uid: "{{ haven_web_identities.results[3].ansible_facts.getent_passwd['haven-preview'][1] }}"
             haven_web_language_uid: "{{ haven_web_identities.results[4].ansible_facts.getent_passwd['haven-language'][1] }}"
 
+        - name: Enable the optional Vilgain browser access
+          ansible.builtin.include_tasks: tasks/wishlist-vilgain-browser.yml
+          when: haven_wishlist_vilgain_browser_enabled | default(false) | bool
+
         - name: Create root-owned HTTP code and asset directories
           ansible.builtin.file:
             path: "{{ item }}"

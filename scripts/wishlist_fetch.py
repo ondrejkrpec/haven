@@ -38,6 +38,24 @@ def failure(reason, *, status="failed", http_status=None, retry_after=0):
     return {"status": status, "reason": reason, "http_status": http_status, "retry_after": retry_after}
 
 
+def offer_result(candidate, adapter, host, *, retry_after=0, preview=False, identify=False):
+    if candidate["status"] != "extracted" or REQUIRED_EVIDENCE[adapter] not in candidate.get("evidence", []):
+        return failure("offer_unverified", http_status=200)
+    offer = candidate["offer"].copy()
+    reason = "source_out_of_stock" if offer["price"] is None else "structured_offer_candidate"
+    result = {"status": "ok", "reason": reason, "http_status": 200, "retry_after": retry_after, "offer": offer}
+    picture = offer.pop("image_url", None) or candidate.get("image_url")
+    gtin = offer.pop("gtin", None)
+    if picture:
+        result["image_url"] = picture
+    validate_result(result, shop=host)
+    if preview and "variant_url" in candidate:
+        result["variant_url"] = candidate["variant_url"]
+    if identify and gtin:
+        result["gtin"] = gtin
+    return result
+
+
 def public_address(value):
     try:
         address = ipaddress.ip_address(value)
@@ -311,22 +329,7 @@ def fetch(url, adapter, *, preview=False, identify=False):
                 else:
                     candidate = extract(html, url, resolve_fabini_variant=preview and adapter == "fabini-jsonld-v1",
                                         identify=identify)
-                required = REQUIRED_EVIDENCE[adapter]
-                if candidate["status"] != "extracted" or required not in candidate.get("evidence", []):
-                    return failure("offer_unverified", http_status=status)
-                reason = "source_out_of_stock" if candidate["offer"]["price"] is None else "structured_offer_candidate"
-                result = {"status": "ok", "reason": reason, "http_status": 200,
-                          "retry_after": retry, "offer": candidate["offer"]}
-                picture = result["offer"].pop("image_url", None) or candidate.get("image_url")
-                gtin = result["offer"].pop("gtin", None)
-                if picture:
-                    result["image_url"] = picture
-                validate_result(result, shop=host)
-                if preview and "variant_url" in candidate:
-                    result["variant_url"] = candidate["variant_url"]
-                if identify and gtin:
-                    result["gtin"] = gtin
-                return result
+                return offer_result(candidate, adapter, host, retry_after=retry, preview=preview, identify=identify)
             finally:
                 client.close()
         raise FetchError("redirect_denied")

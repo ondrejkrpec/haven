@@ -23,6 +23,12 @@ FILES = (
     "/opt/haven-wishlist/requirements-web.txt",
     *(f"/usr/local/lib/haven-backup/scripts/{name}.py" for name in ("backup_runtime", "wishlist_store", "wishlist_operations", "wishlist_observability")),
     "/var/lib/haven-wishlist/config.json", "/etc/haven-wishlist-web.json",
+    "/etc/haven-wishlist-browser/browser.json", "/etc/haven-wishlist-collector/config.json",
+    *(f"/opt/haven-wishlist-browser/app/scripts/{module}.py" for module in
+      ("wishlist_alza", "wishlist_alza_history", "wishlist_browser", "wishlist_collection", "wishlist_contract",
+       "wishlist_discovery", "wishlist_domain", "wishlist_egress", "wishlist_extract", "wishlist_fetch",
+       "wishlist_intimissimi", "wishlist_media", "wishlist_offer_search", "wishlist_price_watch", "wishlist_process",
+       "wishlist_protocol", "wishlist_socket", "wishlist_store", "wishlist_vilgain", "wishlist_web_domain")),
     *(f"/etc/systemd/system/{name}" for name in (
         "haven-wishlist.service", "haven-wishlist-web.service", "haven-wishlist-web.socket",
         "haven-wishlist-collector.path", "haven-wishlist-preview.service", "haven-wishlist-language.service",
