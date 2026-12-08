@@ -18,7 +18,7 @@ import tempfile
 from urllib.parse import urlencode, urljoin, urlsplit
 
 from scripts import wishlist_alza_history as alza_history
-from scripts.wishlist_collection import ADAPTERS, VILGAIN_ADAPTER, validate_result
+from scripts.wishlist_collection import ADAPTERS, KULINA_ADAPTER, VILGAIN_ADAPTER, validate_result
 from scripts.wishlist_domain import source_host
 from scripts.wishlist_extract import MAX_BYTES, ExtractionError, extract, identity
 from scripts.wishlist_media import IMAGE_TYPES, MAX_IMAGE_BYTES, image_url, valid_image
@@ -29,7 +29,7 @@ CURL_HOSTS = frozenset({"www.fabini.cz", "www.kulina.cz"})
 REQUIRED_EVIDENCE = {"momenti-microdata-v1": "microdata", "fabini-jsonld-v1": "jsonld",
                      "ifantazie-microdata-v1": "microdata", "alza-public-price-v1": "jsonld",
                      "intimissimi-public-price-v1": "jsonld", "roborock-shopify-v1": "jsonld", VILGAIN_ADAPTER: "jsonld",
-                     "kulina-microdata-v1": "microdata"}
+                     KULINA_ADAPTER: "heureka_feed"}
 
 
 class FetchError(ValueError):
@@ -259,6 +259,41 @@ def fetch_alza_history(url):
         return failure("offer_unverified")
 
 
+def fetch_kulina(url, host):
+    from scripts.wishlist_kulina import MAX_WIRE_BYTES, product_identity, public_offer
+
+    requested = product_identity(url)
+    client = connection(host, max_bytes=MAX_WIRE_BYTES)
+    try:
+        client.request("GET", "/heureka/export/products.xml", headers={
+            "User-Agent": "HavenWishlistCollector/1.0", "Accept": "application/xml,text/xml",
+            "Accept-Encoding": "gzip", "Connection": "close",
+        })
+        response = client.getresponse()
+        status = response.status
+        retry = retry_delay(response.getheader("Retry-After"))
+        if status in (401, 403, 429):
+            return failure("source_http_" + str(status), status="blocked", http_status=status, retry_after=retry)
+        if status != 200 or retry:
+            return failure("source_http_error", http_status=status, retry_after=retry)
+        encoding = response.getheader("Content-Encoding", "identity").lower()
+        if encoding not in ("gzip", "identity"):
+            return failure("unsupported_encoding", http_status=status)
+        content_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type not in ("text/xml", "application/xml"):
+            return failure("unsupported_content_type", http_status=status)
+        try:
+            offer = public_offer(response.read(MAX_WIRE_BYTES + 1), requested, encoding)
+            return offer_result({"status": "extracted", "evidence": ["heureka_feed"], "offer": offer}, KULINA_ADAPTER, host)
+        except ExtractionError as error:
+            reason = str(error)
+            return failure(reason if reason in ("document_limit", "invalid_document") else "offer_unverified", http_status=status)
+        except ValueError:
+            return failure("offer_unverified", http_status=status)
+    finally:
+        client.close()
+
+
 def fetch(url, adapter, *, preview=False, identify=False):
     if adapter == alza_history.ADAPTER:
         return fetch_alza_history(url)
@@ -268,6 +303,8 @@ def fetch(url, adapter, *, preview=False, identify=False):
             return failure("unsupported_shop", status="unsupported")
         if ADAPTERS.get(host) != adapter:
             raise FetchError("destination_denied")
+        if adapter == KULINA_ADAPTER:
+            return fetch_kulina(url, host)
         parse_vilgain = None
         if adapter == VILGAIN_ADAPTER:
             from scripts import wishlist_vilgain

@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from scripts.wishlist_collection import ADAPTERS, Collection, DAY, LEASE
+from scripts.wishlist_collection import ADAPTERS, Collection, DAY, KULINA_ADAPTER, LEASE
 from scripts.wishlist_collector import CollectionServer, collect, request
 from scripts.wishlist_domain import Wishlist, stamp
 from scripts.wishlist_fetch import failure
@@ -286,7 +286,7 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(self.claim()["code"], "idle")
         self.now += timedelta(days=1)
         job = self.claim()
-        self.assertEqual(job["job"]["adapter"], "kulina-microdata-v1")
+        self.assertEqual(job["job"]["adapter"], KULINA_ADAPTER)
         self.assertEqual(job["url"], url)
         self.assertEqual(self.finish(job)["code"], "ok")
         first = self.domain._entry(self.domain.store.db, entry["entry_id"])["latest_observation"]

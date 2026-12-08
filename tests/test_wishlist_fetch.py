@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 import hashlib
 from html import escape
+import gzip
 import io
 import json
 import os
@@ -73,24 +74,14 @@ def shoptet_page(url):
     </main>'''.encode()
 
 
-def kulina_page(url, *, sku="SYNTHETIC-24", price="1249.90", display="1&nbsp;249,90 Kč"):
-    return f'''<link rel="canonical" href="{url}">
-    <div itemscope itemtype="https://schema.org/Product" class="p-detail">
-      <meta itemprop="name" content="Synthetic pan">
-      <meta itemprop="sku" content="{sku}">
-      <link itemprop="url" href="{url}">
-      <meta itemprop="image" content="/user/shop/big/123-1_synthetic.jpg?x=1024">
-      <span itemprop="offers" itemscope itemtype="https://schema.org/Offer">
-        <meta itemprop="url" content="{url}">
-        <meta itemprop="price" content="{price}">
-        <meta itemprop="priceCurrency" content="CZK">
-        <link itemprop="availability" href="https://schema.org/InStock">
-      </span>
-      <div class="p-final-price-wrapper">
-        <s>1 699 Kč</s><strong class="price-final"><span class="price-final-holder">{display}</span></strong>
-        <span class="price-measure">104,16 Kč</span>
-      </div>
-    </div>'''.encode()
+def kulina_item(url, *, sku="SYNTHETIC-24", price="1249,90", delivery="0", extra=""):
+    return f'''<SHOPITEM><ITEM_ID>{sku}</ITEM_ID><PRODUCTNAME>Synthetic pan</PRODUCTNAME>
+      <URL>{url}</URL><PRICE_VAT>{price}</PRICE_VAT><DELIVERY_DATE>{delivery}</DELIVERY_DATE>
+      <DELIVERY><DELIVERY_PRICE>89</DELIVERY_PRICE></DELIVERY>{extra}</SHOPITEM>'''
+
+
+def kulina_feed(*items):
+    return ("<SHOP>" + "".join(items) + "</SHOP>").encode()
 
 
 def alza_page(records, *, display="249,90", classes="ads-pb--basic", extra=""):
@@ -419,46 +410,44 @@ class FetchTests(unittest.TestCase):
 
     def test_kulina_preview_and_collection_use_the_requested_variant_and_public_price(self):
         base = "https://www.kulina.cz/synthetic-pan-"
-        for size, price, display in ((24, "1249.90", "1&nbsp;249,90 Kč"), (28, "1599.00", "1 599 Kč")):
-            url, sku = f"{base}{size}-cm/", f"SYNTHETIC-{size}"
-            html = kulina_page(url, sku=sku, price=price, display=display)
+        small, large = f"{base}24-cm/", f"{base}28-cm/"
+        xml = kulina_feed(kulina_item(small), kulina_item(large, sku="SYNTHETIC-28", price="1599,00", delivery="4"))
+        headers = {"Content-Type": "text/xml", "Content-Encoding": "gzip"}
+        for url, sku, price, stock in ((small, "SYNTHETIC-24", "1249.90", "in_stock"),
+                                        (large, "SYNTHETIC-28", "1599.00", "backorder")):
             for preview in (True, False):
-                with self.subTest(size=size, preview=preview), self.responses((200, {"Content-Type": "text/html"}, html)):
-                    result = fetch.fetch(url + "?utm_source=synthetic", "kulina-microdata-v1", preview=preview)
+                with self.subTest(sku=sku, preview=preview), self.responses((200, headers, gzip.compress(xml))) as (clients, _):
+                    result = fetch.fetch(url + "?utm_source=synthetic", fetch.KULINA_ADAPTER, preview=preview)
                     self.assertEqual(result["status"], "ok")
                     offer = result["offer"]
                     self.assertEqual((offer["sku"], offer["price"], offer["currency"], offer["availability"]),
-                                     (sku, price, "CZK", "in_stock"))
+                                     (sku, price, "CZK", stock))
                     self.assertNotIn("variant_url", result)
-                    self.assertEqual(result["image_url"], "https://www.kulina.cz/user/shop/big/123-1_synthetic.jpg?x=1024")
+                    self.assertEqual(clients[0].request.call_args.args[1], "/heureka/export/products.xml")
 
     def test_kulina_rejects_nonexact_ambiguous_or_conditional_offers(self):
         url = "https://www.kulina.cz/synthetic-pan-24-cm/"
-        html = kulina_page(url)
-        offer = html[html.index(b'<span itemprop="offers"'):html.index(b"</span>") + len(b"</span>")]
-        for invalid, requested in (
-            (html, url + "?variant=other"),
-            (kulina_page(url.replace("24-cm", "28-cm")), url),
-            (html.replace(offer, offer.replace(b"24-cm", b"28-cm")), url),
-            (html.replace(offer, offer * 2), url),
-            (html.replace(b'class="p-detail"', b'class="p"'), url),
-            (html.replace(b'itemprop="sku"', b'data-sku'), url),
-            (html.replace(b'itemprop="price"', b'data-price'), url),
-            (html.replace(b'itemprop="availability"', b'data-availability'), url),
-            (html.replace(b'content="CZK"', b'content="EUR"'), url),
-            (html.replace(b'</span>\n      <div', b'<meta itemprop="validForMemberTier" content="club"></span>\n      <div', 1), url),
-            (kulina_page(url, display="249 Kč"), url),
-            (kulina_page(url, display="1 249,90 Kč s kódem"), url),
-            (html.replace(b'class="price-final-holder"', b'class="price-final-holder" hidden'), url),
-        ):
-            with self.subTest(requested=requested, page=invalid), self.responses((200, {"Content-Type": "text/html"}, invalid)):
-                self.assertEqual(fetch.fetch(requested, "kulina-microdata-v1")["reason"], "offer_unverified")
-        for picture in (b"/user/shop/big/%2e%2e%2f123-1_synthetic.jpg", b"https://other.example/user/shop/big/123-1_synthetic.jpg"):
-            invalid = html.replace(b"/user/shop/big/123-1_synthetic.jpg", picture)
-            with self.subTest(picture=picture), self.responses((200, {"Content-Type": "text/html"}, invalid)):
-                result = fetch.fetch(url, "kulina-microdata-v1")
-                self.assertEqual(result["status"], "ok")
-                self.assertNotIn("image_url", result)
+        item = kulina_item(url)
+        for invalid in (kulina_feed(kulina_item(url.replace("24-cm", "28-cm"))), kulina_feed(item, item),
+                        kulina_feed(kulina_item(url, sku="")), kulina_feed(kulina_item(url, price="")),
+                        kulina_feed(kulina_item(url, delivery="")), kulina_feed(kulina_item(url, price="12 EUR")),
+                        kulina_feed(kulina_item(url, extra="<SALES_VOUCHER><CODE>CLUB</CODE></SALES_VOUCHER>")),
+                        kulina_feed(kulina_item(url, extra="<ITEM_TYPE>bazar</ITEM_TYPE>"))):
+            with self.subTest(feed=invalid), self.responses((200, {"Content-Type": "text/xml"}, invalid)):
+                self.assertEqual(fetch.fetch(url, fetch.KULINA_ADAPTER)["reason"], "offer_unverified")
+        with patch.object(fetch, "connection", side_effect=AssertionError("ambiguous URL must not fetch")):
+            self.assertEqual(fetch.fetch(url + "?variant=other", fetch.KULINA_ADAPTER)["reason"], "offer_unverified")
+
+    def test_kulina_bounds_xml_and_rejects_dtd_invalid_gzip_and_truncation(self):
+        url = "https://www.kulina.cz/synthetic-pan-24-cm/"
+        item = kulina_feed(kulina_item(url))
+        headers = {"Content-Type": "text/xml"}
+        for response, encoding in ((b'<!DOCTYPE SHOP SYSTEM "https://other.example/">' + item, "identity"),
+                                   (item[:-7], "identity"), (gzip.compress(item)[:-4], "gzip")):
+            with self.subTest(encoding=encoding), self.responses((200, headers | {"Content-Encoding": encoding}, response)):
+                self.assertEqual(fetch.fetch(url, fetch.KULINA_ADAPTER)["reason"], "invalid_document")
+        with patch("scripts.wishlist_kulina.MAX_XML_BYTES", len(item) - 1), self.responses((200, headers, item)):
+            self.assertEqual(fetch.fetch(url, fetch.KULINA_ADAPTER)["reason"], "document_limit")
 
     def test_alza_accepts_only_explicit_new_condition_and_exact_product(self):
         url = "https://www.alza.cz/synthetic-product-d100000000.htm"
@@ -486,7 +475,7 @@ class FetchTests(unittest.TestCase):
 
     def test_new_adapters_keep_blocking_and_network_boundaries(self):
         for host, adapter in (("www.ifantazie.cz", "ifantazie-microdata-v1"), ("www.alza.cz", "alza-public-price-v1"),
-                              ("www.kulina.cz", "kulina-microdata-v1")):
+                              ("www.kulina.cz", fetch.KULINA_ADAPTER)):
             url = "https://" + host + "/synthetic-product"
             for code in (403, 429):
                 with self.subTest(host=host, code=code), self.responses((code, {"Retry-After": "86400"}, b"challenge")) as (clients, _):

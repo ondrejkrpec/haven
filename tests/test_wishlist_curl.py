@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from scripts import wishlist_fetch as fetch
 from tests.test_wishlist_extract import page, product
-from tests.test_wishlist_fetch import kulina_page
+from tests.test_wishlist_fetch import kulina_feed, kulina_item
 
 URL = "https://www.fabini.cz/products/synthetic?variant=two"
 ADAPTER = "fabini-jsonld-v1"
@@ -68,20 +68,16 @@ class CurlTests(unittest.TestCase):
                 self.assertEqual(fetch.fetch(URL, ADAPTER)["reason"], "network_failed")
                 self.assertEqual(len(calls), 1)
 
-    def test_kulina_uses_bounded_http2_for_the_product_and_its_photo(self):
+    def test_kulina_uses_bounded_http2_for_the_fixed_feed(self):
         host = "www.kulina.cz"
         url = f"https://{host}/synthetic-pan-24-cm/"
-        with self.responses((200, b"Content-Type: text/html\r\n", kulina_page(url), 0)) as calls:
-            result = fetch.fetch(url, "kulina-microdata-v1")
+        with self.responses((200, b"Content-Type: text/xml\r\n", kulina_feed(kulina_item(url)), 0)) as calls:
+            result = fetch.fetch(url, fetch.KULINA_ADAPTER)
         self.assertEqual(result["status"], "ok")
         argv = calls[1][0]
         self.assertIn("--http2", argv)
         self.assertEqual(argv[argv.index("--resolve") + 1], host + ":443:8.8.8.8")
-        with self.responses((200, b"Content-Type: image/jpeg\r\n", b"oversized", 63)) as calls:
-            with self.assertRaisesRegex(fetch.FetchError, "document_limit"):
-                fetch.fetch_image(host, result["image_url"])
-        argv = calls[1][0]
-        self.assertEqual(argv[argv.index("--max-filesize") + 1], str(fetch.MAX_IMAGE_BYTES))
+        self.assertEqual(calls[1][1]["input"], b'url = "https://www.kulina.cz/heureka/export/products.xml"\n')
 
     def test_rate_limit_retains_retry_after_without_body_parsing_or_fallback(self):
         with self.responses((429, b"Retry-After: 172800\r\n", b"", 22)) as calls, \
