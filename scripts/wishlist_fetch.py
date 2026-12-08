@@ -25,9 +25,11 @@ from scripts.wishlist_media import IMAGE_TYPES, MAX_IMAGE_BYTES, image_url, vali
 from scripts.wishlist_protocol import MAX_FRAME, decode
 
 TIMEOUT = 10
+CURL_HOSTS = frozenset({"www.fabini.cz", "www.kulina.cz"})
 REQUIRED_EVIDENCE = {"momenti-microdata-v1": "microdata", "fabini-jsonld-v1": "jsonld",
                      "ifantazie-microdata-v1": "microdata", "alza-public-price-v1": "jsonld",
-                     "intimissimi-public-price-v1": "jsonld", "roborock-shopify-v1": "jsonld", VILGAIN_ADAPTER: "jsonld"}
+                     "intimissimi-public-price-v1": "jsonld", "roborock-shopify-v1": "jsonld", VILGAIN_ADAPTER: "jsonld",
+                     "kulina-microdata-v1": "microdata"}
 
 
 class FetchError(ValueError):
@@ -81,10 +83,10 @@ def resolve(host):
     return addresses[0]
 
 
-def connection(host):
+def connection(host, *, max_bytes=MAX_BYTES):
     family, kind, protocol, _, endpoint = resolve(host)
-    if host == "www.fabini.cz":
-        return CurlConnection(host, endpoint)
+    if host in CURL_HOSTS:
+        return CurlConnection(host, endpoint, max_bytes=max_bytes)
     raw = socket.socket(family, kind, protocol)
     raw.settimeout(TIMEOUT)
     try:
@@ -103,12 +105,13 @@ def connection(host):
 
 
 class CurlConnection:
-    """Fabini's HTTP/2 path; the caller has validated the entire DNS answer."""
+    """Bounded HTTP/2 transport; the caller has validated the entire DNS answer."""
 
-    def __init__(self, host, endpoint):
-        if host != "www.fabini.cz" or endpoint[1] != 443 or not public_address(endpoint[0]):
+    def __init__(self, host, endpoint, *, max_bytes=MAX_BYTES):
+        if host not in CURL_HOSTS or endpoint[1] != 443 or not public_address(endpoint[0]):
             raise FetchError("destination_denied")
         self.host, self.address = host, endpoint[0]
+        self.max_bytes = max_bytes
         self.response = None
 
     def request(self, method, path, *, headers):
@@ -125,14 +128,14 @@ class CurlConnection:
                     or not re.search(rb"^Features:.*\bHTTP2\b", version.stdout, re.MULTILINE)):
                 raise FetchError("network_failed")
             address = "[" + self.address + "]" if ":" in self.address else self.address
-            with tempfile.TemporaryDirectory(prefix="haven-fabini-") as temporary:
+            with tempfile.TemporaryDirectory(prefix="haven-wishlist-curl-") as temporary:
                 header_path = Path(temporary) / "headers"
                 argv = ["/usr/bin/curl", "--disable", "--silent", "--fail", "--http2", "--globoff",
                         "--path-as-is", "--no-netrc", "--disallow-username-in-url",
                         "--proxy", "", "--noproxy", "*", "--proto", "=https",
                         "--max-redirs", "0", "--retry", "0", "--connect-timeout", "10",
                         "--max-time", "30", "--speed-limit", "1", "--speed-time", "10",
-                        "--max-filesize", str(MAX_BYTES), "--resolve", self.host + ":443:" + address,
+                        "--max-filesize", str(self.max_bytes), "--resolve", self.host + ":443:" + address,
                         "--dump-header", str(header_path)]
                 for key, value in headers.items():
                     if any(c in key + value for c in "\r\n\x00"):
@@ -145,7 +148,7 @@ class CurlConnection:
                 completed = subprocess.run(argv, input=('url = "' + url + '"\n').encode(),
                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                            env=environment, timeout=32, check=False)
-                if completed.returncode == 63 or len(completed.stdout) > MAX_BYTES:
+                if completed.returncode == 63 or len(completed.stdout) > self.max_bytes:
                     raise FetchError("document_limit")
                 if completed.returncode not in (0, 22):
                     raise FetchError("fetch_timeout" if completed.returncode == 28 else "network_failed")
@@ -346,7 +349,7 @@ def fetch_image(shop, url):
     if not url:
         return {}
     parsed = urlsplit(url)
-    client = connection(parsed.hostname)
+    client = connection(parsed.hostname, max_bytes=MAX_IMAGE_BYTES)
     try:
         path = parsed.path + ("?" + parsed.query if parsed.query else "")
         client.request("GET", path, headers={

@@ -24,7 +24,7 @@
           - haven_wishlist_timezone is defined
         fail_msg: Explicit wishlist preparation and a separately rendered model profile are required.
 
-    - name: Inspect the system HTTP2 curl required by Fabini collection
+    - name: Inspect the system HTTP2 curl required by Fabini and Kulina collection
       ansible.builtin.command:
         argv: [/usr/bin/curl, --disable, --version]
       register: haven_wishlist_curl
