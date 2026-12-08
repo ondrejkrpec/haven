@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from scripts.wishlist_collection import Collection, DAY, LEASE
+from scripts.wishlist_collection import ADAPTERS, Collection, DAY, LEASE
 from scripts.wishlist_collector import CollectionServer, collect, request
 from scripts.wishlist_domain import Wishlist, stamp
 from scripts.wishlist_fetch import failure
@@ -272,6 +272,30 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(current["latest_observation"]["price"], "249.90")
                 # Keep this completed entry out of the next iteration's due work.
                 self.change("wishlist.remove", entry)
+
+    def test_existing_kulina_link_keeps_its_next_check_and_rejects_sku_changes(self):
+        url = "https://www.kulina.cz/synthetic-pan-24-cm/"
+        entry = self.add(url=url)
+        original_adapters = {host: adapter for host, adapter in ADAPTERS.items() if host != "www.kulina.cz"}
+        with patch.dict(ADAPTERS, original_adapters, clear=True):
+            self.collection = Collection(self.domain)
+            job = self.claim()
+            self.assertEqual(job["job"]["adapter"], "unsupported")
+            self.assertEqual(self.finish(job, failure("unsupported_shop", status="unsupported"))["code"], "ok")
+        self.collection = Collection(self.domain)
+        self.assertEqual(self.claim()["code"], "idle")
+        self.now += timedelta(days=1)
+        job = self.claim()
+        self.assertEqual(job["job"]["adapter"], "kulina-microdata-v1")
+        self.assertEqual(job["url"], url)
+        self.assertEqual(self.finish(job)["code"], "ok")
+        first = self.domain._entry(self.domain.store.db, entry["entry_id"])["latest_observation"]
+        self.now += timedelta(days=1)
+        changed = SUCCESS | {"offer": SUCCESS["offer"] | {"sku": "OTHER", "price": "1.00"}}
+        self.assertEqual(self.finish(self.claim(), changed)["code"], "ok")
+        current = self.domain._entry(self.domain.store.db, entry["entry_id"])
+        self.assertEqual(current["collection_status"], "failed")
+        self.assertEqual(current["latest_observation"], first)
 
     def test_observation_and_job_completion_rollback_together(self):
         self.supported()

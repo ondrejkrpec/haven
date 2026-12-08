@@ -73,6 +73,26 @@ def shoptet_page(url):
     </main>'''.encode()
 
 
+def kulina_page(url, *, sku="SYNTHETIC-24", price="1249.90", display="1&nbsp;249,90 Kč"):
+    return f'''<link rel="canonical" href="{url}">
+    <div itemscope itemtype="https://schema.org/Product" class="p-detail">
+      <meta itemprop="name" content="Synthetic pan">
+      <meta itemprop="sku" content="{sku}">
+      <link itemprop="url" href="{url}">
+      <meta itemprop="image" content="/user/shop/big/123-1_synthetic.jpg?x=1024">
+      <span itemprop="offers" itemscope itemtype="https://schema.org/Offer">
+        <meta itemprop="url" content="{url}">
+        <meta itemprop="price" content="{price}">
+        <meta itemprop="priceCurrency" content="CZK">
+        <link itemprop="availability" href="https://schema.org/InStock">
+      </span>
+      <div class="p-final-price-wrapper">
+        <s>1 699 Kč</s><strong class="price-final"><span class="price-final-holder">{display}</span></strong>
+        <span class="price-measure">104,16 Kč</span>
+      </div>
+    </div>'''.encode()
+
+
 def alza_page(records, *, display="249,90", classes="ads-pb--basic", extra=""):
     return (page(records) + f'''<div data-testid="price-primary">
       <span data-slot="pb-wrapper" class="ads-pb {classes}">
@@ -397,6 +417,49 @@ class FetchTests(unittest.TestCase):
             with self.responses((200, {"Content-Type": "text/html"}, invalid)):
                 self.assertEqual(fetch.fetch(url, "ifantazie-microdata-v1")["reason"], "offer_unverified")
 
+    def test_kulina_preview_and_collection_use_the_requested_variant_and_public_price(self):
+        base = "https://www.kulina.cz/synthetic-pan-"
+        for size, price, display in ((24, "1249.90", "1&nbsp;249,90 Kč"), (28, "1599.00", "1 599 Kč")):
+            url, sku = f"{base}{size}-cm/", f"SYNTHETIC-{size}"
+            html = kulina_page(url, sku=sku, price=price, display=display)
+            for preview in (True, False):
+                with self.subTest(size=size, preview=preview), self.responses((200, {"Content-Type": "text/html"}, html)):
+                    result = fetch.fetch(url + "?utm_source=synthetic", "kulina-microdata-v1", preview=preview)
+                    self.assertEqual(result["status"], "ok")
+                    offer = result["offer"]
+                    self.assertEqual((offer["sku"], offer["price"], offer["currency"], offer["availability"]),
+                                     (sku, price, "CZK", "in_stock"))
+                    self.assertNotIn("variant_url", result)
+                    self.assertEqual(result["image_url"], "https://www.kulina.cz/user/shop/big/123-1_synthetic.jpg?x=1024")
+
+    def test_kulina_rejects_nonexact_ambiguous_or_conditional_offers(self):
+        url = "https://www.kulina.cz/synthetic-pan-24-cm/"
+        html = kulina_page(url)
+        offer = html[html.index(b'<span itemprop="offers"'):html.index(b"</span>") + len(b"</span>")]
+        for invalid, requested in (
+            (html, url + "?variant=other"),
+            (kulina_page(url.replace("24-cm", "28-cm")), url),
+            (html.replace(offer, offer.replace(b"24-cm", b"28-cm")), url),
+            (html.replace(offer, offer * 2), url),
+            (html.replace(b'class="p-detail"', b'class="p"'), url),
+            (html.replace(b'itemprop="sku"', b'data-sku'), url),
+            (html.replace(b'itemprop="price"', b'data-price'), url),
+            (html.replace(b'itemprop="availability"', b'data-availability'), url),
+            (html.replace(b'content="CZK"', b'content="EUR"'), url),
+            (html.replace(b'</span>\n      <div', b'<meta itemprop="validForMemberTier" content="club"></span>\n      <div', 1), url),
+            (kulina_page(url, display="249 Kč"), url),
+            (kulina_page(url, display="1 249,90 Kč s kódem"), url),
+            (html.replace(b'class="price-final-holder"', b'class="price-final-holder" hidden'), url),
+        ):
+            with self.subTest(requested=requested, page=invalid), self.responses((200, {"Content-Type": "text/html"}, invalid)):
+                self.assertEqual(fetch.fetch(requested, "kulina-microdata-v1")["reason"], "offer_unverified")
+        for picture in (b"/user/shop/big/%2e%2e%2f123-1_synthetic.jpg", b"https://other.example/user/shop/big/123-1_synthetic.jpg"):
+            invalid = html.replace(b"/user/shop/big/123-1_synthetic.jpg", picture)
+            with self.subTest(picture=picture), self.responses((200, {"Content-Type": "text/html"}, invalid)):
+                result = fetch.fetch(url, "kulina-microdata-v1")
+                self.assertEqual(result["status"], "ok")
+                self.assertNotIn("image_url", result)
+
     def test_alza_accepts_only_explicit_new_condition_and_exact_product(self):
         url = "https://www.alza.cz/synthetic-product-d100000000.htm"
         record = product(url=url, itemCondition="https://schema.org/NewCondition")
@@ -422,7 +485,8 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(fetch.fetch(url, "alza-public-price-v1")["reason"], "offer_unverified")
 
     def test_new_adapters_keep_blocking_and_network_boundaries(self):
-        for host, adapter in (("www.ifantazie.cz", "ifantazie-microdata-v1"), ("www.alza.cz", "alza-public-price-v1")):
+        for host, adapter in (("www.ifantazie.cz", "ifantazie-microdata-v1"), ("www.alza.cz", "alza-public-price-v1"),
+                              ("www.kulina.cz", "kulina-microdata-v1")):
             url = "https://" + host + "/synthetic-product"
             for code in (403, 429):
                 with self.subTest(host=host, code=code), self.responses((code, {"Retry-After": "86400"}, b"challenge")) as (clients, _):

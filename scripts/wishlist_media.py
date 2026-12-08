@@ -14,6 +14,7 @@ IMAGE_HOSTS = {
     "www.intimissimi.com": {"www.intimissimi.com", "static.intimissimi.com", "static.calzedonia.com"},
     "cz.roborock.com": {"cz.roborock.com", "cdn.shopify.com"},
     "vilgain.cz": {"cdn.vilgain.com"},
+    "www.kulina.cz": {"www.kulina.cz"},
 }
 MAX_IMAGE_BYTES = 512 * 1024
 MAX_IMAGE_SIDE = 4096
@@ -44,6 +45,9 @@ def image_url(shop, value):
             return None
         if shop == "www.alza.cz" and (parsed.query or not re.fullmatch(
                 r"/products/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\.(?:jpe?g|png|webp)", parsed.path, re.IGNORECASE)):
+            return None
+        if shop == "www.kulina.cz" and not re.fullmatch(
+                r"/user/shop/big/[0-9]+(?:-[0-9]+)?_[a-z0-9-]+\.(?:jpe?g|png|webp)", parsed.path):
             return None
         if shop == "www.ifantazie.cz" and parsed.hostname == "cdn.myshoptet.com":
             if not re.fullmatch(r"/usr/www\.ifantazie\.cz/user/shop/(?:big|detail|orig)/[\w .~()+-]+",
