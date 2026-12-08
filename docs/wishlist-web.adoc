@@ -219,13 +219,15 @@ Migration 10 preserves the original offer IDs and dependent history. Use the gua
 
 == Find offers in other shops
 
-On an active item's detail page, use *Najít další nabídky*. Haven looks for the same product in the Momenti, iFantazie, Fabini and Czech Roborock catalogs, skipping shops already attached to the item. The original offer must come from one of those shops and expose a valid EAN for the exact saved variant. If searching by EAN yields no links, Terra can suggest a shorter query from the public product title.
+On an active item's detail page, use *Najít další nabídky*. Haven looks for the same product in the Momenti, iFantazie, Fabini, Czech Roborock and Kulina catalogs, skipping shops already attached to the item. The original offer must come from one of those shops and expose a valid EAN for the exact saved variant. If searching by EAN yields no links in a store that supports title searches, Terra can suggest a shorter query from the public product title.
 
-Haven shows a result only when its product page exposes the same valid code for the exact variant. The result shows the price and availability read from that page. Choose *Přidat*, check the variant in the existing form and save it to start normal price collection. Searching runs once per click and writes nothing to the wishlist. If a shop cannot be checked, the result tells you that the search was incomplete.
+Haven shows a result only when the source exposes the same valid code for the exact variant. For Kulina it searches the public Czech Heureka feed by EAN and verifies the exact URL, price and availability in the feed. Other stores use verified product pages. Choose *Přidat*, check the variant in the existing form and save it to start normal price collection. Searching runs once per click and writes nothing to the wishlist. If a shop cannot be checked, the result tells you that the search was incomplete.
 
 The search uses the owner-authenticated gateway and isolated preview worker. See link:adr/0021-wishlist-offer-discovery.adoc[ADR 0021] for the verification rules.
 
 When you add an item on the web from an eligible catalog, Haven queues the same search in the background. The detail shows progress and displays the saved results when you return. The result records when the offers were checked. Choosing one opens a fresh preview and asks you to confirm the same variant. Telegram intake and items saved before this release can use *Najít další nabídky*.
+
+When Kulina joins the catalog list, Haven queues one search for eligible active items already in the wishlist, including existing Kulina links and items with a verified barcode in another supported catalog. Existing pending searches keep their place. Saved suggestions are refreshed through the same bounded queue and still require confirmation before attaching an offer.
 
 When an incoming preview verifies the same GTIN as an existing, actively collected offer in another shop, Haven suggests attaching it to that item. You can choose a destination and confirm the variant in the attachment form. Previously saved offers become eligible after a successful collection verifies their GTIN.
 

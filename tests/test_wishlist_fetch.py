@@ -74,9 +74,9 @@ def shoptet_page(url):
     </main>'''.encode()
 
 
-def kulina_item(url, *, sku="SYNTHETIC-24", price="1249,90", delivery="0", extra=""):
+def kulina_item(url, *, sku="SYNTHETIC-24", price="1249,90", delivery="0", ean="0000000000017", extra=""):
     return f'''<SHOPITEM><ITEM_ID>{sku}</ITEM_ID><PRODUCTNAME>Synthetic pan</PRODUCTNAME>
-      <URL>{url}</URL><PRICE_VAT>{price}</PRICE_VAT><DELIVERY_DATE>{delivery}</DELIVERY_DATE>
+      <URL>{url}</URL><PRICE_VAT>{price}</PRICE_VAT><DELIVERY_DATE>{delivery}</DELIVERY_DATE><EAN>{ean}</EAN>
       <DELIVERY><DELIVERY_PRICE>89</DELIVERY_PRICE></DELIVERY>{extra}</SHOPITEM>'''
 
 
@@ -437,6 +437,23 @@ class FetchTests(unittest.TestCase):
                 self.assertEqual(fetch.fetch(url, fetch.KULINA_ADAPTER)["reason"], "offer_unverified")
         with patch.object(fetch, "connection", side_effect=AssertionError("ambiguous URL must not fetch")):
             self.assertEqual(fetch.fetch(url + "?variant=other", fetch.KULINA_ADAPTER)["reason"], "offer_unverified")
+
+    def test_kulina_catalog_links_and_rechecks_the_exact_gtin(self):
+        from scripts.wishlist_discovery import catalog
+
+        url = "https://www.kulina.cz/synthetic-pan-24-cm/"
+        other = "https://www.kulina.cz/synthetic-pan-28-cm/"
+        barcode = "0000000000017"
+        xml = kulina_feed(kulina_item(url), kulina_item(other, ean="0000000000024"))
+        header = {"Content-Type": "text/xml"}
+        with self.responses((200, header, xml)):
+            self.assertEqual(catalog("www.kulina.cz", "0" + barcode)["urls"], [url])
+        with self.responses((200, header, xml)):
+            self.assertEqual(fetch.fetch(url, fetch.KULINA_ADAPTER, identify=True)["gtin"], barcode)
+        with self.responses((200, header, kulina_feed(kulina_item(url), kulina_item(other)))):
+            self.assertIsNone(catalog("www.kulina.cz", barcode)["urls"])
+        with self.responses((429, {"Retry-After": "90"}, b"")):
+            self.assertEqual(catalog("www.kulina.cz", barcode), {"http_status": 429, "retry_after": 90, "urls": None})
 
     def test_kulina_bounds_xml_and_rejects_dtd_invalid_gzip_and_truncation(self):
         url = "https://www.kulina.cz/synthetic-pan-24-cm/"

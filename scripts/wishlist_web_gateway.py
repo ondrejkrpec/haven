@@ -212,7 +212,7 @@ class Application:
                 return source
             version = source["data"]["entry_version"]
             bound = {key: source["data"][key] for key in ("url", "existing_shops", "sku")}
-            result = self.preview_transport(endpoint, request | {"arguments": bound}, timeout=23)
+            result = self.preview_transport(endpoint, request | {"arguments": bound}, timeout=25)
             if result.get("code") == "ok":
                 result["data"]["entry_version"] = version
             return result
@@ -233,7 +233,7 @@ class Application:
             if endpoint is not None:
                 try:
                     reply = self.preview_transport(endpoint, request | {
-                        "operation": "web.find_offers", "arguments": job["source"]}, timeout=23)
+                        "operation": "web.find_offers", "arguments": job["source"]}, timeout=25)
                     result = reply["data"] if reply.get("code") == "ok" else {"status": "unavailable"}
                 except (OSError, TimeoutError, ValueError, KeyError):
                     result = {"status": "unavailable"}

@@ -7,9 +7,10 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 from scripts.wishlist_extract import Document
 from scripts.wishlist_protocol import decode
 
+KULINA = "www.kulina.cz"
 SHOPTET = frozenset({"www.momenti.cz", "www.ifantazie.cz"})
 SHOPIFY = frozenset({"www.fabini.cz", "cz.roborock.com"})
-CATALOGS = SHOPTET | SHOPIFY
+CATALOGS = SHOPTET | SHOPIFY | {KULINA}
 MAX_RESULTS = 3
 MAX_BYTES = 2 * 1024 * 1024
 TRACKING = frozenset({"_pos", "_psq", "_psid", "_ss"})
@@ -28,7 +29,7 @@ def product_link(shop, value):
         query = parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=12)
     except ValueError:
         return None
-    if shop in SHOPTET and not query and re.fullmatch(r"/[a-z0-9][a-z0-9-]*/?", parsed.path):
+    if (shop in SHOPTET or shop == KULINA) and not query and re.fullmatch(r"/[a-z0-9][a-z0-9-]*/?", parsed.path):
         return f"https://{shop}{parsed.path.rstrip('/')}/"
     if shop not in SHOPIFY or not parsed.path.startswith("/products/"):
         return None
@@ -54,12 +55,14 @@ def links(shop, body):
 
 
 def catalog(shop, query):
-    from scripts.wishlist_fetch import connection, retry_delay
+    from scripts.wishlist_fetch import connection, retry_delay, search_kulina_catalog
 
     result = {"http_status": None, "retry_after": 0, "urls": None}
     if (not isinstance(shop, str) or shop not in CATALOGS or not isinstance(query, str)
             or not re.fullmatch(r"[^\W_][\w -]{1,95}", query, re.UNICODE)):
         return result
+    if shop == KULINA:
+        return search_kulina_catalog(query)
     if shop in SHOPTET:
         path = "/vyhledavani/?" + urlencode({"string": query})
         media = "text/html"

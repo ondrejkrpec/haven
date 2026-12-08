@@ -6,24 +6,26 @@ import re
 from xml.parsers import expat
 from zlib import error as ZlibError
 
-from scripts.wishlist_extract import ExtractionError, amount, identity
+from scripts.wishlist_extract import ExtractionError, amount, gtin_key, identity
 
+HOST = "www.kulina.cz"
 MAX_WIRE_BYTES = 12 * 1024 * 1024
 MAX_XML_BYTES = 96 * 1024 * 1024
-FIELDS = frozenset({"URL", "ITEM_ID", "PRODUCTNAME", "PRICE_VAT", "DELIVERY_DATE", "SALES_VOUCHER", "ITEM_TYPE"})
+FIELDS = frozenset({"URL", "ITEM_ID", "PRODUCTNAME", "PRICE_VAT", "DELIVERY_DATE", "SALES_VOUCHER", "ITEM_TYPE", "EAN"})
 
 
 def product_identity(url):
     requested = identity(url)
     host, path, query = requested
-    if host != "www.kulina.cz" or query or not re.fullmatch(r"/[a-z0-9][a-z0-9-]*", path):
+    if host != HOST or query or "#" in url or not re.fullmatch(r"/[a-z0-9][a-z0-9-]*", path):
         raise ExtractionError("offer_unverified")
     return requested
 
 
 class Catalog:
-    def __init__(self, requested):
+    def __init__(self, requested, barcode):
         self.requested = requested
+        self.barcode = barcode
         self.depth = 0
         self.fields = None
         self.field = None
@@ -60,7 +62,9 @@ class Catalog:
             fields = self.fields
             self.fields = None
             url = fields.get("URL", "").strip()
-            if url and identity(url) == self.requested:
+            matches = (gtin_key((fields.get("EAN") or "").strip()) == self.barcode if self.barcode
+                       else bool(url) and identity(url) == self.requested)
+            if url and "#" not in url and matches:
                 if self.match is not None:
                     raise ExtractionError("offer_unverified")
                 self.match = fields
@@ -71,10 +75,10 @@ def reject_doctype(*_):
     raise ExtractionError("invalid_document")
 
 
-def public_offer(body, requested, encoding):
+def match_offer(body, encoding, *, requested=None, barcode=None):
     if len(body) > MAX_WIRE_BYTES:
         raise ExtractionError("document_limit")
-    catalog = Catalog(requested)
+    catalog = Catalog(requested, barcode)
     parser = expat.ParserCreate()
     parser.StartElementHandler, parser.EndElementHandler = catalog.start, catalog.end
     parser.CharacterDataHandler = catalog.data
@@ -91,7 +95,21 @@ def public_offer(body, requested, encoding):
     except (OSError, EOFError, ZlibError, expat.ExpatError):
         raise ExtractionError("invalid_document") from None
 
-    fields = catalog.match
+    return catalog.match
+
+
+def catalog_links(body, encoding, barcode):
+    if not (key := gtin_key(barcode)):
+        return []
+    fields = match_offer(body, encoding, barcode=key)
+    if fields is None:
+        return []
+    _, path, _ = product_identity(fields["URL"].strip())
+    return [f"https://{HOST}{path}/"]
+
+
+def public_offer(body, requested, encoding):
+    fields = match_offer(body, encoding, requested=requested)
     if fields is None or "SALES_VOUCHER" in fields or ("ITEM_TYPE" in fields and fields["ITEM_TYPE"] != "new"):
         raise ExtractionError("offer_unverified")
     name = " ".join((fields.get("PRODUCTNAME") or "").split())
@@ -100,5 +118,9 @@ def public_offer(body, requested, encoding):
     if not name or not sku or not re.fullmatch(r"0|[1-9][0-9]{0,2}", delivery):
         raise ExtractionError("offer_unverified")
     price = amount((fields.get("PRICE_VAT") or "").strip().replace(",", "."))
-    return {"name": name, "sku": sku, "price": price, "currency": "CZK",
-            "availability": "in_stock" if delivery == "0" else "backorder", "conditions_verification": "not_verified"}
+    offer = {"name": name, "sku": sku, "price": price, "currency": "CZK",
+             "availability": "in_stock" if delivery == "0" else "backorder", "conditions_verification": "not_verified"}
+    barcode = (fields.get("EAN") or "").strip()
+    if gtin_key(barcode):
+        offer["gtin"] = barcode
+    return offer
