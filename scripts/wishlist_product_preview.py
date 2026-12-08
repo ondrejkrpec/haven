@@ -13,7 +13,7 @@ from scripts import wishlist_alza_history as alza_history
 from scripts.wishlist_collection import ADAPTERS, VILGAIN_ADAPTER, validate_result
 from scripts.wishlist_collector import fetch_process, request as socket_request
 from scripts.wishlist_collector import run_fetch_process, run_image_process, vilgain_needs_browser
-from scripts.wishlist_discovery import CATALOGS, MAX_RESULTS, product_link
+from scripts.wishlist_discovery import CATALOGS, KULINA, MAX_RESULTS, product_link
 from scripts.wishlist_domain import source_host
 from scripts.wishlist_extract import gtin_key
 from scripts.wishlist_language_contract import PRODUCT_CATEGORIES, discovery_query
@@ -138,7 +138,8 @@ class PreviewServer(PeerServer):
         return True
 
     async def identify(self, host, url):
-        result = await self.fetcher({"url": url, "adapter": self.adapters[host]}, timeout=4.5, preview=True, identify=True)
+        result = await self.fetcher({"url": url, "adapter": self.adapters[host]}, timeout=7 if host == KULINA else 4.5,
+                                    preview=True, identify=True)
         self.defer_host(host, result)
         return result
 
@@ -152,7 +153,7 @@ class PreviewServer(PeerServer):
             return None
 
     async def search_catalog(self, host, query):
-        result = await self.catalog_fetcher({"shop": host, "query": query}, timeout=4, mode="--catalog")
+        result = await self.catalog_fetcher({"shop": host, "query": query}, timeout=7 if host == KULINA else 4, mode="--catalog")
         self.defer_host(host, result)
         return result.get("urls")
 
@@ -162,7 +163,7 @@ class PreviewServer(PeerServer):
         try:
             async with asyncio.timeout(16):
                 urls = await self.search_catalog(host, barcode)
-                if urls == [] and (words := await query()) and words != barcode:
+                if host != KULINA and urls == [] and (words := await query()) and words != barcode:
                     urls = await self.search_catalog(host, words)
                 if urls is None:
                     return False, None

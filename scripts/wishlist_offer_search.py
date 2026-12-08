@@ -6,7 +6,7 @@ import re
 from uuid import uuid4
 
 from scripts.wishlist_collection import pinned_variant
-from scripts.wishlist_discovery import CATALOGS, product_link
+from scripts.wishlist_discovery import CATALOGS, KULINA, product_link
 from scripts.wishlist_domain import canonical, source_host, stamp
 from scripts.wishlist_extract import AVAILABILITY, gtin_key
 from scripts.wishlist_price_watch import cents
@@ -35,6 +35,23 @@ def enqueue(db, owner, entry, now):
             VALUES (?, ?, ?)""", (entry["entry_id"], owner, stamp(now)))
 
 
+def enqueue_kulina_existing(db, owner, current):
+    marker = "offer_search:catalog:" + KULINA + ":" + owner
+    if not db.execute("INSERT OR IGNORE INTO metadata VALUES (?, ?)", (marker, current)).rowcount:
+        return
+    shops = sorted(CATALOGS - {KULINA})
+    shop_slots = ",".join("?" for _ in shops)
+    db.execute(f"""INSERT INTO offer_search_jobs (entry_id, owner_id, next_attempt_at)
+        SELECT e.entry_id, e.owner_id, ? FROM entries e JOIN offers p
+        ON p.entry_id=e.entry_id AND p.owner_id=e.owner_id AND p.is_primary=1
+        WHERE e.owner_id=? AND e.state='active' AND e.removed_at IS NULL
+        AND (p.shop_host=? OR (p.shop_host IN ({shop_slots}) AND p.verified_gtin IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM offers k WHERE k.entry_id=e.entry_id AND k.owner_id=e.owner_id
+            AND k.shop_host=? AND k.disabled_at IS NULL)))
+        ON CONFLICT(entry_id) DO UPDATE SET result=NULL, token=NULL, attempts=0, next_attempt_at=excluded.next_attempt_at
+        WHERE offer_search_jobs.result IS NOT NULL""", (current, owner, KULINA, *shops, KULINA))
+
+
 def status(db, owner, entry_id):
     row = db.execute("SELECT result FROM offer_search_jobs WHERE entry_id=? AND owner_id=?",
                      (entry_id, owner)).fetchone()
@@ -61,6 +78,7 @@ def duplicates(db, owner, args):
 
 def claim(domain, db, now):
     owner, current = domain.owner_id, stamp(now)
+    enqueue_kulina_existing(db, owner, current)
     if db.execute("""SELECT 1 FROM offer_search_jobs WHERE owner_id=? AND result IS NULL
         AND token IS NOT NULL AND next_attempt_at>? LIMIT 1""", (owner, current)).fetchone():
         return None

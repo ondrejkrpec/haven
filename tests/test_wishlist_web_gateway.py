@@ -111,7 +111,7 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(result["status"], "200 OK")
         self.assertEqual(json.loads(result["body"])["data"], {"status": "ready", "offers": [], "entry_version": 3})
         self.app.transport.assert_called_once_with(self.app.config, direct)
-        self.app.preview_transport.assert_called_once_with(endpoint, request | {"arguments": source}, timeout=23)
+        self.app.preview_transport.assert_called_once_with(endpoint, request | {"arguments": source}, timeout=25)
 
     def test_background_search_uses_internal_admission_and_keeps_operations_out_of_http(self):
         self.bootstrap()

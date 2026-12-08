@@ -20,7 +20,7 @@ from urllib.parse import urlencode, urljoin, urlsplit
 from scripts import wishlist_alza_history as alza_history
 from scripts.wishlist_collection import ADAPTERS, KULINA_ADAPTER, VILGAIN_ADAPTER, validate_result
 from scripts.wishlist_domain import source_host
-from scripts.wishlist_extract import MAX_BYTES, ExtractionError, extract, identity
+from scripts.wishlist_extract import MAX_BYTES, ExtractionError, extract, gtin_key, identity
 from scripts.wishlist_media import IMAGE_TYPES, MAX_IMAGE_BYTES, image_url, valid_image
 from scripts.wishlist_protocol import MAX_FRAME, decode
 
@@ -259,10 +259,9 @@ def fetch_alza_history(url):
         return failure("offer_unverified")
 
 
-def fetch_kulina(url, host):
-    from scripts.wishlist_kulina import MAX_WIRE_BYTES, product_identity, public_offer
+def read_kulina_feed(host):
+    from scripts.wishlist_kulina import MAX_WIRE_BYTES
 
-    requested = product_identity(url)
     client = connection(host, max_bytes=MAX_WIRE_BYTES)
     try:
         client.request("GET", "/heureka/export/products.xml", headers={
@@ -273,25 +272,53 @@ def fetch_kulina(url, host):
         status = response.status
         retry = retry_delay(response.getheader("Retry-After"))
         if status in (401, 403, 429):
-            return failure("source_http_" + str(status), status="blocked", http_status=status, retry_after=retry)
+            return failure("source_http_" + str(status), status="blocked", http_status=status, retry_after=retry), None
         if status != 200 or retry:
-            return failure("source_http_error", http_status=status, retry_after=retry)
+            return failure("source_http_error", http_status=status, retry_after=retry), None
         encoding = response.getheader("Content-Encoding", "identity").lower()
         if encoding not in ("gzip", "identity"):
-            return failure("unsupported_encoding", http_status=status)
+            return failure("unsupported_encoding", http_status=status), None
         content_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
         if content_type not in ("text/xml", "application/xml"):
-            return failure("unsupported_content_type", http_status=status)
-        try:
-            offer = public_offer(response.read(MAX_WIRE_BYTES + 1), requested, encoding)
-            return offer_result({"status": "extracted", "evidence": ["heureka_feed"], "offer": offer}, KULINA_ADAPTER, host)
-        except ExtractionError as error:
-            reason = str(error)
-            return failure(reason if reason in ("document_limit", "invalid_document") else "offer_unverified", http_status=status)
-        except ValueError:
-            return failure("offer_unverified", http_status=status)
+            return failure("unsupported_content_type", http_status=status), None
+        return {"http_status": status, "retry_after": 0}, (response.read(MAX_WIRE_BYTES + 1), encoding)
     finally:
         client.close()
+
+
+def fetch_kulina(url, host, *, identify=False):
+    from scripts.wishlist_kulina import product_identity, public_offer
+
+    requested = product_identity(url)
+    result, feed = read_kulina_feed(host)
+    if feed is None:
+        return result
+    body, encoding = feed
+    try:
+        offer = public_offer(body, requested, encoding)
+        return offer_result({"status": "extracted", "evidence": ["heureka_feed"], "offer": offer},
+                            KULINA_ADAPTER, host, identify=identify)
+    except ExtractionError as error:
+        reason = str(error)
+        return failure(reason if reason in ("document_limit", "invalid_document") else "offer_unverified", http_status=200)
+    except ValueError:
+        return failure("offer_unverified", http_status=200)
+
+
+def search_kulina_catalog(query):
+    from scripts.wishlist_kulina import HOST, catalog_links
+
+    result = {"http_status": None, "retry_after": 0, "urls": None}
+    if not gtin_key(query):
+        return result
+    try:
+        status, feed = read_kulina_feed(HOST)
+        result.update(http_status=status["http_status"], retry_after=status["retry_after"])
+        if feed is not None:
+            result["urls"] = catalog_links(*feed, query)
+    except (OSError, http.client.HTTPException, ValueError):
+        pass
+    return result
 
 
 def fetch(url, adapter, *, preview=False, identify=False):
@@ -304,7 +331,7 @@ def fetch(url, adapter, *, preview=False, identify=False):
         if ADAPTERS.get(host) != adapter:
             raise FetchError("destination_denied")
         if adapter == KULINA_ADAPTER:
-            return fetch_kulina(url, host)
+            return fetch_kulina(url, host, identify=identify)
         parse_vilgain = None
         if adapter == VILGAIN_ADAPTER:
             from scripts import wishlist_vilgain
