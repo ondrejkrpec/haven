@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "source_revision": "8b10dfc4d9cbd696d43c3f642063a5e4edd0f5e4",
-  "checked_at_utc": "2026-12-08T08:28:01.666186+00:00",
+  "source_revision": "ab67535eabc5a5b8e9dd150e7ea0a9036f50489f",
+  "checked_at_utc": "2026-12-08T11:06:39.696475+00:00",
   "files": [
     {
       "path": "_/css/site.css",
@@ -357,7 +357,7 @@
     },
     {
       "path": "haven/wishlist-collection.html",
-      "sha256": "95b857271fd7cdb71942caa24cce4983deed4b4fa0e7cef40a937424c444cbce"
+      "sha256": "06f3a08db0be68d801a4a0538b2ab2339f0e24a77f00e3296688a255e3f8ea5e"
     },
     {
       "path": "haven/wishlist-design.html",
@@ -389,7 +389,7 @@
     },
     {
       "path": "haven/wishlist-web.html",
-      "sha256": "8d89520ec17ddf6fc7efec8d9dbbe6221ca16050d9f77d4ef7b89d497e46336f"
+      "sha256": "86d1c00cc613b767fbc330936e76bd909c1de471cc4bb6a23962b50f22f8f7ac"
     },
     {
       "path": "index.html",

@@ -544,8 +544,8 @@
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>www.kulina.cz</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>kulina-microdata-v1</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">One primary Product/Offer with the exact canonical URL, variant SKU, structured availability and a CZK price matching the displayed final price.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>kulina-heureka-feed-v1</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">One offer in Kulina’s Czech Heureka feed with the exact product URL, merchant SKU, CZK price and delivery availability.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Other hosts</p></td>
@@ -561,7 +561,7 @@
 <p>An iFantazie product with one exact microdata offer can supply missing availability through its own visible stock label. A stated delivery interval is shown as backordered. Structured availability takes precedence. Stock labels on related products do not supply evidence for the primary offer.</p>
 </div>
 <div class="paragraph">
-<p>Use the direct Czech Kulina product link for the intended size or version. Related sizes can have their own product URLs and SKUs. A missing or ambiguous offer, price or availability leaves the check unverified and preserves the previous observation. Existing active links are eligible at their next scheduled check, subject to the existing shop cooldown.</p>
+<p>Use the direct Czech Kulina product link for the intended size or version. Related sizes can have their own product URLs and SKUs. The worker reads Kulina’s public Czech Heureka export over the checked HTTPS/HTTP2 transport because product pages returned HTTP 403 from the pilot VPS. It streams up to 96 MiB of XML from a response capped at 12 MiB on the wire and rejects document type declarations. <code>PRICE_VAT</code> is the exported price in CZK. <code>DELIVERY_DATE=0</code> indicates in stock, while a positive number of days indicates delayed delivery. Coupon prices, missing offers and ambiguous variant matches leave the check unverified and preserve the previous observation. Existing active links remain eligible at their next scheduled check. See the <a href="https://sluzby.heureka.cz/napoveda/xml-feed/">Heureka XML specification</a>.</p>
 </div>
 <div class="paragraph">
 <p>Vilgain reads the selected Czech variant from the server-rendered picker. An explicit variant URL must match that selection. The worker matches an individual Offer by its variant URL, checks the primary displayed price and stores the variant ID as the SKU. A multipack has its own ID and total price. When the price opens a tooltip, the worker reads the price shown on its button and disregards the accompanying accessibility copy, which also lists historical and per-unit amounts. When the exact variant has only a restock control and lacks both a price and a matching offer, the worker records out of stock without a price. The next scheduled check can record a new price after restock.</p>
