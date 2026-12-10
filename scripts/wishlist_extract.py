@@ -6,7 +6,7 @@ from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from scripts.wishlist_media import product_image
 
@@ -17,6 +17,8 @@ AVAILABILITY = {
     "PreOrder": "preorder", "BackOrder": "backorder", "LimitedAvailability": "limited",
     "Discontinued": "discontinued",
 }
+POTTEN = "www.pottenpannen.cz"
+POTTEN_PRODUCT_PATH = re.compile(r"/p/[a-z0-9][a-z0-9-]*")
 GTIN_FIELDS = ("gtin", "gtin8", "gtin12", "gtin13", "gtin14")
 
 
@@ -34,9 +36,10 @@ def identity(url):
             raise ValueError
     except ValueError:
         raise ExtractionError("invalid_source_url") from None
-    # Unknown query parameters are identity-bearing. Only UTM tracking is ignored.
+    # Unknown query parameters are identity-bearing.
     query = tuple(sorted((k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
-                         if not k.lower().startswith("utm_")))
+                         if not k.lower().startswith("utm_")
+                         and not (parsed.hostname == POTTEN and k == "recommId")))
     return parsed.hostname.lower(), parsed.path.rstrip("/") or "/", query
 
 
@@ -274,15 +277,19 @@ def exact_offer(products, requested, required_condition, *, identify=False):
                     or any(isinstance(p, dict) and (values(p, "validForMemberTier") or values(p, "eligibleQuantity"))
                            for p in values(offer, "priceSpecification"))):
                 raise ExtractionError("conditional_offer")
-            currency = one(offer, "priceCurrency")
-            if not re.fullmatch(r"[A-Z]{3}", currency):
-                raise ExtractionError("invalid_currency")
             availability = AVAILABILITY.get(type_name(one(offer, "availability")))
             if availability is None:
                 raise ExtractionError("unknown_availability")
+            if requested[0] == POTTEN and availability == "out_of_stock":
+                currency, price = None, None
+            else:
+                currency = one(offer, "priceCurrency")
+                if not re.fullmatch(r"[A-Z]{3}", currency):
+                    raise ExtractionError("invalid_currency")
+                price = amount(one(offer, "price"))
             result = {
                 "name": one(product, "name"), "sku": one(product, "sku", required=False),
-                "price": amount(one(offer, "price")), "currency": currency,
+                "price": price, "currency": currency,
                 "availability": availability,
                 "conditions_verification": "not_verified",
             }
@@ -304,6 +311,32 @@ def exact_offer(products, requested, required_condition, *, identify=False):
     return candidate, sorted(sources), next(iter(images)) if len(images) == 1 else None
 
 
+def potten_product(products, document, requested):
+    details = []
+    for node in document.nodes:
+        if node.tag != "script":
+            continue
+        match = re.match(r"\s*const productInfo = \{\s*skuId: [0-9]+,\s*variantSKUNumber: \"[^\"]*\",\s*detail: ",
+                         node.text())
+        if match:
+            detail, _ = json.JSONDecoder(parse_constant=invalid_constant).raw_decode(node.text(), match.end())
+            if isinstance(detail, dict) and identity(detail.get("productUrl")) == requested:
+                details.append(detail)
+    if len(details) != 1 or len(products) != 1 or products[0][1] != "jsonld":
+        raise ExtractionError("potten_variant_unverified")
+    detail = details[0]
+    sku = detail.get("skuNumber")
+    if not isinstance(sku, str) or not re.fullmatch(r"[A-Z0-9-]{1,100}", sku):
+        raise ExtractionError("potten_variant_unverified")
+    product, evidence = products[0]
+    offers = values(product, "offers")
+    if len(offers) != 1 or not isinstance(offers[0], dict) or identity(offers[0].get("url")) != requested:
+        raise ExtractionError("potten_variant_unverified")
+    if one(product, "name") != detail.get("name"):
+        raise ExtractionError("potten_variant_unverified")
+    return [({**product, "sku": sku, "gtin13": detail.get("ean")}, evidence)]
+
+
 def extract(html, source_url, *, http_status=200, required_condition=None, resolve_fabini_variant=False, identify=False):
     """Return a candidate; a shop can additionally require an explicit item condition."""
     output = {"schema_version": 1, "http_status": http_status, "model_calls": 0}
@@ -319,7 +352,11 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
         document = Document()
         document.feed(text)
         document.close()
-        canonical = [identity(n.attrs.get("href")) for n in document.nodes
+        potten = requested[0] == POTTEN
+        if potten and (not POTTEN_PRODUCT_PATH.fullmatch(requested[1]) or requested[2]):
+            raise ExtractionError("potten_variant_unverified")
+        canonical = [identity(urljoin(source_url, n.attrs.get("href", "")) if potten else n.attrs.get("href"))
+                     for n in document.nodes
                      if n.tag == "link" and n.attrs.get("rel") == "canonical"]
         if any(url[:2] != requested[:2] for url in canonical):
             raise ExtractionError("canonical_mismatch")
@@ -338,6 +375,8 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
         if not products:
             raise ExtractionError("product_data_missing")
         variant_url = None
+        if potten:
+            products = potten_product(products, document, requested)
         if requested[0] == "cz.roborock.com":
             products, variant_url = roborock_variants(products, requested)
         offer, evidence, image = exact_offer(products, identity(variant_url) if variant_url else requested,

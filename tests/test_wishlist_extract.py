@@ -22,6 +22,30 @@ def page(records):
 
 
 class WishlistExtractTests(unittest.TestCase):
+    def test_potten_pannen_binds_price_and_ean_to_the_requested_variant(self):
+        url = "https://www.pottenpannen.cz/p/synthetic-black"
+        offer = product(url=url)
+        del offer["sku"]
+        detail = {"productUrl": url, "name": offer["name"], "skuNumber": "A1234", "ean": "0000000000017"}
+        script = '<script>const productInfo = {skuId: 12, variantSKUNumber: "", detail: %s};</script>'
+        canonical = '<link rel="canonical" href="/p/synthetic-black">'
+        html = canonical + page(offer) + script % json.dumps(detail)
+        result = extract(html, url + "?recommId=abc", identify=True)
+        self.assertEqual((result["offer"]["sku"], result["offer"]["gtin"], result["offer"]["price"]),
+                         ("A1234", "0000000000017", "249.90"))
+        self.assertEqual(extract(html, url + "?variant=another")["status"], "needs_review")
+        for changed in (detail | {"productUrl": url.replace("black", "brown")}, detail | {"name": "Other"}):
+            self.assertEqual(extract(canonical + page(offer) + script % json.dumps(changed), url)["status"],
+                             "needs_review")
+        offer["offers"]["validForMemberTier"] = "members"
+        self.assertEqual(extract(canonical + page(offer) + script % json.dumps(detail), url)["reason"],
+                         "conditional_offer")
+        del offer["offers"]["validForMemberTier"]
+        del offer["offers"]["price"]
+        offer["offers"]["availability"] = "https://schema.org/SoldOut"
+        stock = extract(canonical + page(offer) + script % json.dumps(detail), url)["offer"]
+        self.assertEqual((stock["availability"], stock["price"]), ("out_of_stock", None))
+
     def test_identity_uses_only_valid_codes_from_the_exact_offer(self):
         code = "0000000000017"
         same = "0000000000024"

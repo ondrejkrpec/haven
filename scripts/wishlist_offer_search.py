@@ -6,7 +6,7 @@ import re
 from uuid import uuid4
 
 from scripts.wishlist_collection import pinned_variant
-from scripts.wishlist_discovery import CATALOGS, KULINA, product_link
+from scripts.wishlist_discovery import CATALOGS, KULINA, POTTEN, product_link
 from scripts.wishlist_domain import canonical, source_host, stamp
 from scripts.wishlist_extract import AVAILABILITY, gtin_key
 from scripts.wishlist_price_watch import cents
@@ -35,11 +35,11 @@ def enqueue(db, owner, entry, now):
             VALUES (?, ?, ?)""", (entry["entry_id"], owner, stamp(now)))
 
 
-def enqueue_kulina_existing(db, owner, current):
-    marker = "offer_search:catalog:" + KULINA + ":" + owner
+def enqueue_catalog_existing(db, owner, current, catalog):
+    marker = "offer_search:catalog:" + catalog + ":" + owner
     if not db.execute("INSERT OR IGNORE INTO metadata VALUES (?, ?)", (marker, current)).rowcount:
         return
-    shops = sorted(CATALOGS - {KULINA})
+    shops = sorted(CATALOGS - {catalog})
     shop_slots = ",".join("?" for _ in shops)
     db.execute(f"""INSERT INTO offer_search_jobs (entry_id, owner_id, next_attempt_at)
         SELECT e.entry_id, e.owner_id, ? FROM entries e JOIN offers p
@@ -49,7 +49,7 @@ def enqueue_kulina_existing(db, owner, current):
             SELECT 1 FROM offers k WHERE k.entry_id=e.entry_id AND k.owner_id=e.owner_id
             AND k.shop_host=? AND k.disabled_at IS NULL)))
         ON CONFLICT(entry_id) DO UPDATE SET result=NULL, token=NULL, attempts=0, next_attempt_at=excluded.next_attempt_at
-        WHERE offer_search_jobs.result IS NOT NULL""", (current, owner, KULINA, *shops, KULINA))
+        WHERE offer_search_jobs.result IS NOT NULL""", (current, owner, catalog, *shops, catalog))
 
 
 def status(db, owner, entry_id):
@@ -78,7 +78,8 @@ def duplicates(db, owner, args):
 
 def claim(domain, db, now):
     owner, current = domain.owner_id, stamp(now)
-    enqueue_kulina_existing(db, owner, current)
+    for catalog in (KULINA, POTTEN):
+        enqueue_catalog_existing(db, owner, current, catalog)
     if db.execute("""SELECT 1 FROM offer_search_jobs WHERE owner_id=? AND result IS NULL
         AND token IS NOT NULL AND next_attempt_at>? LIMIT 1""", (owner, current)).fetchone():
         return None

@@ -109,6 +109,7 @@ Allow at most three redirects, retaining original hostname and exact normalized 
 |`www.intimissimi.com` |`intimissimi-public-price-v1` |CZ full model/colour/size PID, matching selected variant, public JSON-LD/visible CZK price and exact-size inventory.
 |`vilgain.cz` |`vilgain-jsonld-v1` |Czech product picker and the exact variant's JSON-LD Offer, verified against the displayed CZK price.
 |`www.kulina.cz` |`kulina-heureka-feed-v1` |One offer in Kulina’s Czech Heureka feed with the exact product URL, merchant SKU, CZK price and delivery availability.
+|`www.pottenpannen.cz` |`potten-pannen-jsonld-v1` |Exact Czech product URL, merchant SKU and EAN from the selected product detail, with public CZK price and availability from its structured offer.
 |Other hosts |Unsupported |Keep the entry and record unsupported without network access.
 |===
 
