@@ -18,7 +18,8 @@ import tempfile
 from urllib.parse import urlencode, urljoin, urlsplit
 
 from scripts import wishlist_alza_history as alza_history
-from scripts.wishlist_collection import ADAPTERS, KULINA_ADAPTER, VILGAIN_ADAPTER, validate_result
+from scripts.wishlist_collection import ADAPTERS, KULINA_ADAPTER, POTTEN_ADAPTER, VILGAIN_ADAPTER, validate_result
+from scripts.wishlist_discovery import product_link
 from scripts.wishlist_domain import source_host
 from scripts.wishlist_extract import MAX_BYTES, ExtractionError, extract, gtin_key, identity
 from scripts.wishlist_media import IMAGE_TYPES, MAX_IMAGE_BYTES, image_url, valid_image
@@ -29,7 +30,7 @@ CURL_HOSTS = frozenset({"www.fabini.cz", "www.kulina.cz"})
 REQUIRED_EVIDENCE = {"momenti-microdata-v1": "microdata", "fabini-jsonld-v1": "jsonld",
                      "ifantazie-microdata-v1": "microdata", "alza-public-price-v1": "jsonld",
                      "intimissimi-public-price-v1": "jsonld", "roborock-shopify-v1": "jsonld", VILGAIN_ADAPTER: "jsonld",
-                     KULINA_ADAPTER: "heureka_feed"}
+                     KULINA_ADAPTER: "heureka_feed", POTTEN_ADAPTER: "jsonld"}
 
 
 class FetchError(ValueError):
@@ -332,6 +333,8 @@ def fetch(url, adapter, *, preview=False, identify=False):
             raise FetchError("destination_denied")
         if adapter == KULINA_ADAPTER:
             return fetch_kulina(url, host, identify=identify)
+        if adapter == POTTEN_ADAPTER and not product_link(host, url):
+            raise FetchError("destination_denied")
         parse_vilgain = None
         if adapter == VILGAIN_ADAPTER:
             from scripts import wishlist_vilgain

@@ -11,7 +11,7 @@ from scripts import wishlist_alza_history as alza_history
 from scripts import wishlist_price_watch as price_watch
 from scripts.wishlist_discovery import CATALOGS
 from scripts.wishlist_domain import canonical, digest, instant, stamp
-from scripts.wishlist_extract import AVAILABILITY, amount, gtin_key
+from scripts.wishlist_extract import AVAILABILITY, POTTEN, amount, gtin_key
 
 from scripts.wishlist_media import image_url
 
@@ -19,10 +19,11 @@ DAY = 86400
 LEASE = 120
 VILGAIN_ADAPTER = "vilgain-jsonld-v1"
 KULINA_ADAPTER = "kulina-heureka-feed-v1"
+POTTEN_ADAPTER = "potten-pannen-jsonld-v1"
 ADAPTERS = {"www.momenti.cz": "momenti-microdata-v1", "www.fabini.cz": "fabini-jsonld-v1",
             "www.ifantazie.cz": "ifantazie-microdata-v1", "www.alza.cz": "alza-public-price-v1",
             "www.intimissimi.com": "intimissimi-public-price-v1", "cz.roborock.com": "roborock-shopify-v1",
-            "vilgain.cz": VILGAIN_ADAPTER, "www.kulina.cz": KULINA_ADAPTER}
+            "vilgain.cz": VILGAIN_ADAPTER, "www.kulina.cz": KULINA_ADAPTER, POTTEN: POTTEN_ADAPTER}
 JOB_KEYS = {"job_id", "attempt_id", "offer_id", "generation", "entry_version", "url_sha256", "adapter"}
 REASONS = frozenset({
     "structured_offer_candidate", "unsupported_shop", "source_http_401", "source_http_403",

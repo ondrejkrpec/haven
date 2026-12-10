@@ -1,16 +1,17 @@
 """Read bounded, public store search pages for leads, never for prices or identity."""
 
 import http.client
+import json
 import re
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
-from scripts.wishlist_extract import Document
+from scripts.wishlist_extract import Document, POTTEN, POTTEN_PRODUCT_PATH, identity
 from scripts.wishlist_protocol import decode
 
 KULINA = "www.kulina.cz"
 SHOPTET = frozenset({"www.momenti.cz", "www.ifantazie.cz"})
 SHOPIFY = frozenset({"www.fabini.cz", "cz.roborock.com"})
-CATALOGS = SHOPTET | SHOPIFY | {KULINA}
+CATALOGS = SHOPTET | SHOPIFY | {KULINA, POTTEN}
 MAX_RESULTS = 3
 MAX_BYTES = 2 * 1024 * 1024
 TRACKING = frozenset({"_pos", "_psq", "_psid", "_ss"})
@@ -23,8 +24,12 @@ def product_link(shop, value):
         return None
     try:
         parsed = urlsplit(urljoin(f"https://{shop}", value))
-        if (parsed.scheme != "https" or parsed.netloc != shop or parsed.fragment
-                or not re.fullmatch(r"/(?:products/)?[a-z0-9][a-z0-9-]*/?", parsed.path)):
+        if (parsed.scheme != "https" or parsed.netloc != shop or parsed.fragment):
+            return None
+        if shop == POTTEN:
+            _, path, query = identity(parsed.geturl())
+            return f"https://{shop}{path}" if not query and POTTEN_PRODUCT_PATH.fullmatch(path) else None
+        if not re.fullmatch(r"/(?:products/)?[a-z0-9][a-z0-9-]*/?", parsed.path):
             return None
         query = parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=12)
     except ValueError:
@@ -39,13 +44,31 @@ def product_link(shop, value):
     return f"https://{shop}{parsed.path.rstrip('/')}" + ("?" + urlencode(params) if params else "")
 
 
-def links(shop, body):
-    if shop in SHOPTET:
+def potten_links(page, query):
+    models = []
+    for node in page.nodes:
+        if node.tag != "script":
+            continue
+        match = re.match(r"\s*const productListModel = ", node.text())
+        if match:
+            model, _ = json.JSONDecoder().raw_decode(node.text(), match.end())
+            if isinstance(model, dict) and model.get("searchTerm") == query:
+                models.append(model)
+    if len(models) != 1 or not isinstance(models[0].get("products"), list):
+        raise ValueError("catalog_products")
+    return (product.get("productUrl") for product in models[0]["products"] if isinstance(product, dict))
+
+
+def links(shop, body, query=None):
+    if shop in SHOPTET or shop == POTTEN:
         page = Document()
         page.feed(body.decode("utf-8-sig"))
         page.close()
-        found = (node.attrs.get("href") for node in page.nodes if node.tag == "a"
-                 and node.attrs.get("data-micro") == "url" and "name" in (node.attrs.get("class") or "").split())
+        if shop == POTTEN:
+            found = potten_links(page, query)
+        else:
+            found = (node.attrs.get("href") for node in page.nodes if node.tag == "a"
+                     and node.attrs.get("data-micro") == "url" and "name" in (node.attrs.get("class") or "").split())
     else:
         products = decode(body, limit=MAX_BYTES)["resources"]["results"]["products"]
         if not isinstance(products, list) or len(products) > MAX_RESULTS:
@@ -63,7 +86,10 @@ def catalog(shop, query):
         return result
     if shop == KULINA:
         return search_kulina_catalog(query)
-    if shop in SHOPTET:
+    if shop == POTTEN:
+        path = "/search?" + urlencode({"s": query})
+        media = "text/html"
+    elif shop in SHOPTET:
         path = "/vyhledavani/?" + urlencode({"string": query})
         media = "text/html"
     else:
@@ -82,7 +108,7 @@ def catalog(shop, query):
                     and response.getheader("Content-Encoding", "identity").lower() == "identity"):
                 body = response.read(MAX_BYTES + 1)
                 if len(body) <= MAX_BYTES:
-                    result["urls"] = links(shop, body)
+                    result["urls"] = links(shop, body, query)
         finally:
             client.close()
     except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException, RecursionError):

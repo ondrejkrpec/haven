@@ -60,6 +60,19 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         html = b'<a href="/non-product/">Link</a><a class="name" data-micro="url" href="/synthetic/">Product</a>'
         self.assertEqual(links("www.ifantazie.cz", html), ["https://www.ifantazie.cz/synthetic/"])
 
+    def test_potten_pannen_catalog_uses_only_product_links_for_the_requested_search(self):
+        shop = "www.pottenpannen.cz"
+        model = {"searchTerm": "0000000000017", "products": [
+            {"productUrl": "/p/synthetic-black?recommId=abc"},
+            {"productUrl": "https://other.example/p/synthetic-black"},
+            {"productUrl": "/p/synthetic-black?variant=brown"},
+            {"productUrl": "/kategorie/synthetic"},
+        ]}
+        body = ("<script>const productListModel = " + json.dumps(model) + "</script>").encode()
+        self.assertEqual(links(shop, body, model["searchTerm"]), ["https://www.pottenpannen.cz/p/synthetic-black"])
+        with self.assertRaises(ValueError):
+            links(shop, body, "0000000000024")
+
     async def test_offer_search_verifies_matches_and_does_not_visit_attached_shops(self):
         origin = "https://www.momenti.cz/synthetic/"
         match = "https://www.ifantazie.cz/match/"
@@ -75,7 +88,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         async def catalog(payload, **_):
             if payload["shop"] == "cz.roborock.com":
                 return {"http_status": 429, "retry_after": 20, "urls": None}
-            urls = [wrong, match] if payload["query"] == "pánev 24 cm" else []
+            urls = [wrong, match] if payload["shop"] == "www.ifantazie.cz" and payload["query"] == "pánev 24 cm" else []
             return {"http_status": 200, "retry_after": 0, "urls": urls}
 
         catalogs = AsyncMock(side_effect=catalog)
@@ -86,7 +99,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
             "url": origin, "existing_shops": ["www.fabini.cz"], "sku": "SYNTHETIC"}}
         result = await server.respond(command)
         self.assertFalse(result["committed"])
-        self.assertEqual(result["data"], {"status": "ready", "checked_shops": 2, "total_shops": 3, "offers": [
+        self.assertEqual(result["data"], {"status": "ready", "checked_shops": 3, "total_shops": 4, "offers": [
             {"url": match, "name": "Syntetická pánev 24 cm", "price": "100.00", "availability": "in_stock"}]})
         self.assertNotIn("www.fabini.cz", [call.args[0]["shop"] for call in catalogs.await_args_list])
         self.assertEqual([call.args[0]["query"] for call in catalogs.await_args_list
