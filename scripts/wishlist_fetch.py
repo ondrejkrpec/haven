@@ -42,7 +42,9 @@ def failure(reason, *, status="failed", http_status=None, retry_after=0):
 
 
 def offer_result(candidate, adapter, host, *, retry_after=0, preview=False, identify=False):
-    if candidate["status"] != "extracted" or REQUIRED_EVIDENCE[adapter] not in candidate.get("evidence", []):
+    evidence = candidate.get("evidence", [])
+    accepted_evidence = REQUIRED_EVIDENCE[adapter] in evidence or (adapter == KULINA_ADAPTER and "microdata" in evidence)
+    if candidate["status"] != "extracted" or not accepted_evidence:
         return failure("offer_unverified", http_status=200)
     offer = candidate["offer"].copy()
     reason = "source_out_of_stock" if offer["price"] is None else "structured_offer_candidate"
@@ -325,14 +327,33 @@ def search_kulina_catalog(query):
 def fetch(url, adapter, *, preview=False, identify=False):
     if adapter == alza_history.ADAPTER:
         return fetch_alza_history(url)
+    if adapter != KULINA_ADAPTER:
+        return fetch_product_page(url, adapter, preview=preview, identify=identify)
+
+    from scripts.wishlist_kulina import HOST, product_identity
+
+    try:
+        product_identity(url)
+        direct = fetch_product_page(url, adapter, preview=preview, identify=identify)
+        if direct["status"] == "ok" or direct["retry_after"] or direct["http_status"] not in (200, 403, 404):
+            return direct
+        # The merchant's published feed is a separate source for an unavailable or unverified page.
+        return fetch_kulina(url, HOST, identify=identify)
+    except FetchError as error:
+        return failure(str(error))
+    except (OSError, http.client.HTTPException):
+        return failure("network_failed")
+    except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
+        return failure("offer_unverified")
+
+
+def fetch_product_page(url, adapter, *, preview=False, identify=False):
     try:
         host = source_host(url)
         if adapter == "unsupported":
             return failure("unsupported_shop", status="unsupported")
         if ADAPTERS.get(host) != adapter:
             raise FetchError("destination_denied")
-        if adapter == KULINA_ADAPTER:
-            return fetch_kulina(url, host, identify=identify)
         if adapter == POTTEN_ADAPTER and not product_link(host, url):
             raise FetchError("destination_denied")
         parse_vilgain = None
@@ -356,6 +377,8 @@ def fetch(url, adapter, *, preview=False, identify=False):
                 response = client.getresponse()
                 status = response.status
                 retry = retry_delay(response.getheader("Retry-After"))
+                if adapter == KULINA_ADAPTER and retry and status not in (401, 403, 429):
+                    return failure("source_http_error", http_status=status, retry_after=retry)
                 if status in (301, 302, 303, 307, 308):
                     location = response.getheader("Location")
                     if hop == 3 or not location or len(location) > 4096:

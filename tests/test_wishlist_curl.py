@@ -71,13 +71,14 @@ class CurlTests(unittest.TestCase):
     def test_kulina_uses_bounded_http2_for_the_fixed_feed(self):
         host = "www.kulina.cz"
         url = f"https://{host}/synthetic-pan-24-cm/"
-        with self.responses((200, b"Content-Type: text/xml\r\n", kulina_feed(kulina_item(url)), 0)) as calls:
+        with self.responses((403, b"", b"", 22),
+                            (200, b"Content-Type: text/xml\r\n", kulina_feed(kulina_item(url)), 0)) as calls:
             result = fetch.fetch(url, fetch.KULINA_ADAPTER)
         self.assertEqual(result["status"], "ok")
-        argv = calls[1][0]
+        argv = calls[3][0]
         self.assertIn("--http2", argv)
         self.assertEqual(argv[argv.index("--resolve") + 1], host + ":443:8.8.8.8")
-        self.assertEqual(calls[1][1]["input"], b'url = "https://www.kulina.cz/heureka/export/products.xml"\n')
+        self.assertEqual(calls[3][1]["input"], b'url = "https://www.kulina.cz/heureka/export/products.xml"\n')
 
     def test_rate_limit_retains_retry_after_without_body_parsing_or_fallback(self):
         with self.responses((429, b"Retry-After: 172800\r\n", b"", 22)) as calls, \

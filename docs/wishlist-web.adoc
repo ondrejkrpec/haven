@@ -217,7 +217,7 @@ The detail of an active item with alternatives shows the cheapest currently veri
 
 Migration 10 preserves the original offer IDs and dependent history. Use the guarded wishlist web playbook with a verified backup and schema-10-compatible recovery tools. Verify a fresh backup after an upgrade. Older application code requires a compatible database snapshot.
 
-For Potten & Pannen, paste the direct Czech `/p/…` link for the selected size or color. The preview uses a placeholder image. Sold-out pages report stock status and leave earlier prices in the history.
+For Potten & Pannen, paste the direct Czech `/p/…` link for the selected size or color. The preview uses a product image when its URL on the shop's image host identifies the same SKU. Sold-out pages report stock status and leave earlier prices in the history.
 
 == Find offers in other shops
 

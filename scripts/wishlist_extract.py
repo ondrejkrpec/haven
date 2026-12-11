@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
-from scripts.wishlist_media import product_image
+from scripts.wishlist_media import POTTEN, product_image
 
 MAX_BYTES = 4 * 1024 * 1024
 VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
@@ -17,7 +17,6 @@ AVAILABILITY = {
     "PreOrder": "preorder", "BackOrder": "backorder", "LimitedAvailability": "limited",
     "Discontinued": "discontinued",
 }
-POTTEN = "www.pottenpannen.cz"
 POTTEN_PRODUCT_PATH = re.compile(r"/p/[a-z0-9][a-z0-9-]*")
 GTIN_FIELDS = ("gtin", "gtin8", "gtin12", "gtin13", "gtin14")
 
@@ -138,6 +137,29 @@ def ifantazie_availability(product):
     if label in {"dočasně nedostupné", "vyprodáno", "není skladem"}:
         return "OutOfStock"
     return None
+
+
+def kulina_public_price(product):
+    prices = []
+    pending = [(product, False)]
+    while pending:
+        node, in_price = pending.pop()
+        classes = (node.attrs.get("class") or "").split()
+        if ("hidden" in node.attrs or "hidden" in classes or node.attrs.get("aria-hidden") == "true"
+                or node.tag in {"template", "script"}):
+            continue
+        in_price |= "p-final-price-wrapper" in classes
+        if in_price and "price-final-holder" in classes:
+            prices.append(" ".join(node.text().split()))
+        pending.extend((child, in_price) for child in node.children
+                       if isinstance(child, Node) and "itemscope" not in child.attrs)
+    if len(prices) != 1:
+        raise ExtractionError("offer_unverified")
+    match = re.fullmatch(r"([0-9]{1,9}|[0-9]{1,3}(?: [0-9]{3})+)(?:,([0-9]{1,2}))? Kč", prices[0])
+    if not match:
+        raise ExtractionError("offer_unverified")
+    whole, fraction = match.groups()
+    return amount(whole.replace(" ", "") + "." + (fraction or "00"))
 
 
 def json_products(value, depth=0):
@@ -353,6 +375,7 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
         document.feed(text)
         document.close()
         potten = requested[0] == POTTEN
+        kulina = requested[0] == "www.kulina.cz"
         if potten and (not POTTEN_PRODUCT_PATH.fullmatch(requested[1]) or requested[2]):
             raise ExtractionError("potten_variant_unverified")
         canonical = [identity(urljoin(source_url, n.attrs.get("href", "")) if potten else n.attrs.get("href"))
@@ -360,16 +383,28 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
                      if n.tag == "link" and n.attrs.get("rel") == "canonical"]
         if any(url[:2] != requested[:2] for url in canonical):
             raise ExtractionError("canonical_mismatch")
+        if kulina and set(canonical) != {requested}:
+            raise ExtractionError("canonical_mismatch")
         products = []
+        kulina_detail = None
         for node in document.nodes:
             if "itemscope" in node.attrs and type_name(node.attrs.get("itemtype", "")) == "Product":
+                if kulina:
+                    if "p-detail" not in (node.attrs.get("class") or "").split():
+                        continue
+                    if kulina_detail is not None:
+                        raise ExtractionError("offer_unverified")
+                    kulina_detail = node
                 product = microdata(node)
                 offers = values(product, "offers")
+                if kulina and (identity(one(product, "url")) != requested or len(offers) != 1
+                               or not isinstance(offers[0], dict) or identity(one(offers[0], "url")) != requested):
+                    raise ExtractionError("offer_unverified")
                 if (requested[0] == "www.ifantazie.cz" and len(offers) == 1 and isinstance(offers[0], dict)
                         and "availability" not in offers[0] and (stock := ifantazie_availability(node))):
                     offers[0]["availability"] = stock
                 products.append((product, "microdata"))
-            if node.tag == "script" and node.attrs.get("type", "").lower() == "application/ld+json":
+            if not kulina and node.tag == "script" and node.attrs.get("type", "").lower() == "application/ld+json":
                 value = json.loads(node.text(), parse_float=Decimal, parse_constant=invalid_constant)
                 products.extend((p, "jsonld") for p in json_products(value))
         if not products:
@@ -389,6 +424,8 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
                     identity(variant_url), required_condition, identify=identify)
         if offer is None:
             raise ExtractionError("exact_offer_missing")
+        if kulina_detail is not None and (offer["currency"] != "CZK" or offer["price"] != kulina_public_price(kulina_detail)):
+            raise ExtractionError("offer_unverified")
         result = {**output, "status": "extracted", "reason": "structured_offer_candidate",
                   "evidence": evidence, "offer": offer}
         if variant_url:

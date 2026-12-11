@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts.wishlist_extract import MAX_BYTES, extract
+from scripts.wishlist_media import image_url
 
 URL = "https://shop.example/products/example?variant=two"
 
@@ -45,6 +46,29 @@ class WishlistExtractTests(unittest.TestCase):
         offer["offers"]["availability"] = "https://schema.org/SoldOut"
         stock = extract(canonical + page(offer) + script % json.dumps(detail), url)["offer"]
         self.assertEqual((stock["availability"], stock["price"]), ("out_of_stock", None))
+
+    def test_potten_pannen_image_requires_the_exact_sku_and_allowed_cdn_path(self):
+        shop = "www.pottenpannen.cz"
+        url = f"https://{shop}/p/synthetic-black"
+        cdn = "pottenpannen-prod-images-azamdsashedcdrf0.a03.azurefd.net"
+        picture = (f"https://{cdn}/PottenPannenPROD/ppmedia/sharedmedia/"
+                   "pottenpannencz/pimicsimages/products/a1234/photo.jpg?f=WebP&w=1000&q=85")
+        offer = product(url=url)
+        detail = {"productUrl": url, "name": offer["name"], "skuNumber": "A1234", "ean": "0000000000017"}
+        script = '<script>const productInfo = {skuId: 12, variantSKUNumber: "", detail: %s};</script>'
+        other_variant = picture.replace("/a1234/", "/a12345/")
+        offer["image"] = [{"@type": "ImageObject", "url": other_variant},
+                          {"@type": "ImageObject", "url": picture}]
+        result = extract(page(offer) + script % json.dumps(detail), url)
+        self.assertEqual(result["image_url"], picture)
+        self.assertEqual(image_url(shop, picture), picture)
+        for invalid in (picture.replace(cdn, "other.example"), picture.replace("/pottenpannencz/", "/another/"),
+                        picture.replace("/a1234/", "/a1234/%2e%2e/a1234/"), picture + "&variant=another"):
+            self.assertIsNone(image_url(shop, invalid))
+        offer["image"] = {"@type": "ImageObject", "url": other_variant}
+        result = extract(page(offer) + script % json.dumps(detail), url)
+        self.assertEqual(result["status"], "extracted")
+        self.assertNotIn("image_url", result)
 
     def test_identity_uses_only_valid_codes_from_the_exact_offer(self):
         code = "0000000000017"
