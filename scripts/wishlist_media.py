@@ -5,6 +5,8 @@ import re
 import struct
 from urllib.parse import unquote, urljoin, urlsplit
 
+POTTEN = "www.pottenpannen.cz"
+
 # Add a CDN only for its corresponding merchant. Unlisted sources use a placeholder.
 IMAGE_HOSTS = {
     "www.alza.cz": {"image.alza.cz"},
@@ -15,6 +17,7 @@ IMAGE_HOSTS = {
     "cz.roborock.com": {"cz.roborock.com", "cdn.shopify.com"},
     "vilgain.cz": {"cdn.vilgain.com"},
     "www.kulina.cz": {"www.kulina.cz"},
+    POTTEN: {"pottenpannen-prod-images-azamdsashedcdrf0.a03.azurefd.net"},
 }
 MAX_IMAGE_BYTES = 512 * 1024
 MAX_IMAGE_SIDE = 4096
@@ -23,6 +26,10 @@ IMAGE_FRAME_LIMIT = 4 * ((MAX_IMAGE_BYTES + 2) // 3) + 1024
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 INTIMISSIMI_ORIGINAL = re.compile(
     r"/on/demandware\.static/-/Sites-INT_EC_COM/default/dw[0-9a-f]{8}/images/[A-Za-z0-9_-]+\.jpe?g"
+)
+POTTEN_IMAGE = re.compile(
+    r"/PottenPannenPROD/ppmedia/sharedmedia/pottenpannencz/pimicsimages/products/"
+    r"(?P<sku>[a-z0-9-]{1,100})/[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png|webp)"
 )
 
 
@@ -48,6 +55,9 @@ def image_url(shop, value):
             return None
         if shop == "www.kulina.cz" and not re.fullmatch(
                 r"/user/shop/big/[0-9]+(?:-[0-9]+)?_[a-z0-9-]+\.(?:jpe?g|png|webp)", parsed.path):
+            return None
+        if shop == POTTEN and (parsed.query not in ("", "f=WebP&w=1000&q=85")
+                               or not POTTEN_IMAGE.fullmatch(parsed.path)):
             return None
         if shop == "www.ifantazie.cz" and parsed.hostname == "cdn.myshoptet.com":
             if not re.fullmatch(r"/usr/www\.ifantazie\.cz/user/shop/(?:big|detail|orig)/[\w .~()+-]+",
@@ -80,6 +90,11 @@ def product_image(product, source_url):
             except ValueError:
                 continue
             if approved:
+                if shop == POTTEN:
+                    sku = product.get("sku")
+                    path = POTTEN_IMAGE.fullmatch(urlsplit(approved).path)
+                    if not isinstance(sku, str) or path is None or path.group("sku") != sku.lower():
+                        continue
                 return approved
     return None
 
