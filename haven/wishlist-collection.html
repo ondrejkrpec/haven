@@ -545,7 +545,7 @@
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>www.kulina.cz</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>kulina-heureka-feed-v1</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">One offer in Kulina’s Czech Heureka feed with the exact product URL, merchant SKU, CZK price and delivery availability.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Exact Czech product microdata with a matching visible CZK price, or an exact offer in the Czech Heureka feed.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>www.pottenpannen.cz</code></p></td>
@@ -560,13 +560,19 @@
 </tbody>
 </table>
 <div class="paragraph">
+<p>Potten &amp; Pannen images use the merchant&#8217;s image host and Czech product image path. The path must contain the same SKU as the verified product detail.</p>
+</div>
+<div class="paragraph">
 <p>Priced observations require a nonempty SKU, positive two-decimal CZK price, exact unambiguous variant and recognized availability. Conditional member/quantity offers, conflicting prices, aggregate prices and missing evidence are rejected. Alza additionally refuses missing/used/refurbished item condition; public/member ambiguity is rejected. The browser adapter requires the primary public display and its strictly defined agreement with structured metadata; it does not store a cheaper metadata amount. The domain pins SKU/currency after the first observation; later identity changes cannot replace history. An entered link grants only that entry&#8217;s source scope.</p>
 </div>
 <div class="paragraph">
 <p>An iFantazie product with one exact microdata offer can supply missing availability through its own visible stock label. A stated delivery interval is shown as backordered. Structured availability takes precedence. Stock labels on related products do not supply evidence for the primary offer.</p>
 </div>
 <div class="paragraph">
-<p>Use the direct Czech Kulina product link for the intended size or version. Related sizes can have their own product URLs and SKUs. The worker reads Kulina’s public Czech Heureka export over the checked HTTPS/HTTP2 transport because product pages returned HTTP 403 from the pilot VPS. It streams up to 96 MiB of XML from a response capped at 12 MiB on the wire and rejects document type declarations. <code>PRICE_VAT</code> is the exported price in CZK. <code>DELIVERY_DATE=0</code> indicates in stock, while a positive number of days indicates delayed delivery. Coupon prices, missing offers and ambiguous variant matches leave the check unverified and preserve the previous observation. Existing active links remain eligible at their next scheduled check. See the <a href="https://sluzby.heureka.cz/napoveda/xml-feed/">Heureka XML specification</a>.</p>
+<p>Use the direct Czech Kulina product link for the intended size or version. Related sizes can have their own product URLs and SKUs. Preview and collection first use the checked HTTP/2 transport to read the product page. Its canonical URL, primary Product and individual Offer must identify the same product. The structured CZK price must agree with the visible final price for that product. If an HTTP 200 page cannot verify the offer or the page returns HTTP 403 or 404, the worker can read Kulina&#8217;s public Czech Heureka feed. A <code>Retry-After</code> delay or HTTP 429 postpones the check before any feed request.</p>
+</div>
+<div class="paragraph">
+<p>The feed remains the catalog source for exact EAN lookup. It streams up to 96 MiB of XML from a response capped at 12 MiB on the wire and rejects document type declarations. <code>PRICE_VAT</code> is the exported price in CZK. <code>DELIVERY_DATE=0</code> indicates in stock, while a positive number of days indicates delayed delivery. Coupon prices, missing offers and ambiguous variant matches leave the feed result unverified and preserve the previous observation. Existing links keep their adapter identity and next scheduled check. See the <a href="https://sluzby.heureka.cz/napoveda/xml-feed/">Heureka XML specification</a>.</p>
 </div>
 <div class="paragraph">
 <p>Vilgain reads the selected Czech variant from the server-rendered picker. An explicit variant URL must match that selection. The worker matches an individual Offer by its variant URL, checks the primary displayed price and stores the variant ID as the SKU. A multipack has its own ID and total price. When the price opens a tooltip, the worker reads the price shown on its button and disregards the accompanying accessibility copy, which also lists historical and per-unit amounts. When the exact variant has only a restock control and lacks both a price and a matching offer, the worker records out of stock without a price. The next scheduled check can record a new price after restock.</p>
