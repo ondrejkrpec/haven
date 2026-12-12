@@ -17,7 +17,9 @@ AVAILABILITY = {
     "PreOrder": "preorder", "BackOrder": "backorder", "LimitedAvailability": "limited",
     "Discontinued": "discontinued",
 }
-POTTEN_PRODUCT_PATH = re.compile(r"/p/[a-z0-9][a-z0-9-]*")
+POTTEN_PRODUCT_PATH = re.compile(
+    r"(?P<product>/p/[a-z0-9][a-z0-9-]*)(?:/(?P<variant>(?=[A-Z0-9-]{1,100}$)[A-Z0-9][A-Z0-9-]*-V[0-9]+))?"
+)
 HTML_PRODUCT_PATH = re.compile(r"/[a-z0-9][a-z0-9-]*\.html")
 DATART_STOCK_LABELS = {"state-inStock": "in_stock", "state-atSupplier": "backorder", "state-onlyPickup": "limited"}
 FLAMARO_STOCK_LABELS = {"skladem": "InStock", "na dotaz": "OutOfStock", "nedostupné": "OutOfStock",
@@ -341,16 +343,19 @@ def exact_offer(products, requested, required_condition, *, identify=False, allo
     return candidate, sorted(sources), next(iter(images)) if len(images) == 1 else None
 
 
-def potten_product(products, document, requested):
+def potten_product(products, document, requested, path, source_url):
+    variant = path["variant"]
+    product_identity = (POTTEN, path["product"], ())
     details = []
     for node in document.nodes:
         if node.tag != "script":
             continue
-        match = re.match(r"\s*const productInfo = \{\s*skuId: [0-9]+,\s*variantSKUNumber: \"[^\"]*\",\s*detail: ",
+        match = re.match(r'\s*const productInfo = \{\s*skuId: [0-9]+,\s*variantSKUNumber: "([^"]*)",\s*detail: ',
                          node.text())
         if match:
             detail, _ = json.JSONDecoder(parse_constant=invalid_constant).raw_decode(node.text(), match.end())
-            if isinstance(detail, dict) and identity(detail.get("productUrl")) == requested:
+            if (isinstance(detail, dict) and identity(detail.get("productUrl")) in (requested, product_identity)
+                    and (variant is None or match[1] == variant == detail.get("skuNumber"))):
                 details.append(detail)
     if len(details) != 1 or len(products) != 1 or products[0][1] != "jsonld":
         raise ExtractionError("potten_variant_unverified")
@@ -364,7 +369,18 @@ def potten_product(products, document, requested):
         raise ExtractionError("potten_variant_unverified")
     if one(product, "name") != detail.get("name"):
         raise ExtractionError("potten_variant_unverified")
-    return [({**product, "sku": sku, "gtin13": detail.get("ean")}, evidence)]
+    image = None
+    if variant:
+        # Variant images can share the parent SKU's folder. Take the image from the selected variant row.
+        selected = [row for row in values(detail, "variants") if isinstance(row, dict)
+                    and row.get("variantSKUNumber") == sku]
+        if len(selected) == 1 and selected[0].get("name") == detail["name"]:
+            thumbnail = selected[0].get("mainImageThumbnail")
+            thumbnail_query = "?f=WebP&w=48&q=85"
+            if isinstance(thumbnail, str) and thumbnail.endswith(thumbnail_query):
+                full_image = thumbnail.removesuffix(thumbnail_query) + "?f=WebP&w=1000&q=85"
+                image = product_image({"sku": sku.rsplit("-V", 1)[0], "image": full_image}, source_url)
+    return [({**product, "sku": sku, "gtin13": detail.get("ean")}, evidence)], image
 
 
 def visible_nodes(root):
@@ -518,15 +534,18 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
         document.feed(text)
         document.close()
         potten = requested[0] == POTTEN
+        potten_path = POTTEN_PRODUCT_PATH.fullmatch(requested[1]) if potten else None
         kulina = requested[0] == "www.kulina.cz"
         flamaro = requested[0] == FLAMARO
-        if potten and (not POTTEN_PRODUCT_PATH.fullmatch(requested[1]) or requested[2]):
+        if potten and (not potten_path or requested[2]):
             raise ExtractionError("potten_variant_unverified")
         canonical = [identity(urljoin(source_url, n.attrs.get("href", "")) if potten else n.attrs.get("href"))
                      for n in document.nodes
                      if n.tag == "link" and n.attrs.get("rel") == "canonical"]
         if any(url[:2] != requested[:2] for url in canonical):
             raise ExtractionError("canonical_mismatch")
+        if potten_path and potten_path["variant"] and set(canonical) != {requested}:
+            raise ExtractionError("potten_variant_unverified")
         if requested[0] in (DATART, FLAMARO) and (
                 not HTML_PRODUCT_PATH.fullmatch(requested[1]) or requested[2] or set(canonical) != {requested}):
             raise ExtractionError("offer_unverified")
@@ -563,8 +582,9 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
         if not products:
             raise ExtractionError("product_data_missing")
         variant_url = None
-        if potten:
-            products = potten_product(products, document, requested)
+        potten_image = None
+        if potten_path:
+            products, potten_image = potten_product(products, document, requested, potten_path, source_url)
         if requested[0] == "cz.roborock.com":
             products, variant_url = roborock_variants(products, requested)
         if flamaro:
@@ -587,7 +607,7 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
                   "evidence": evidence, "offer": offer}
         if variant_url:
             result["variant_url"] = variant_url
-        if image:
+        if image := potten_image or image:
             result["image_url"] = image
         return result
     except (ExtractionError, UnicodeError, json.JSONDecodeError, RecursionError, ValueError) as error:

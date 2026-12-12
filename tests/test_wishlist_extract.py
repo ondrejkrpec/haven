@@ -5,6 +5,7 @@ import json
 import unittest
 from unittest.mock import patch
 
+from scripts.wishlist_discovery import product_link
 from scripts.wishlist_extract import MAX_BYTES, extract
 from scripts.wishlist_media import image_url
 
@@ -67,6 +68,39 @@ class WishlistExtractTests(unittest.TestCase):
             self.assertIsNone(image_url(shop, invalid))
         offer["image"] = {"@type": "ImageObject", "url": other_variant}
         result = extract(page(offer) + script % json.dumps(detail), url)
+        self.assertEqual(result["status"], "extracted")
+        self.assertNotIn("image_url", result)
+
+    def test_potten_pannen_accepts_explicit_variant_urls_and_verifies_the_selected_sku(self):
+        shop = "www.pottenpannen.cz"
+        parent = f"https://{shop}/p/synthetic"
+        url = parent + "/A1234-V10"
+        self.assertEqual(product_link(shop, url + "?recommId=abc"), url)
+        self.assertIsNone(product_link(shop, url + "?variant=other"))
+        picture = ("https://pottenpannen-prod-images-azamdsashedcdrf0.a03.azurefd.net/"
+                   "PottenPannenPROD/ppmedia/sharedmedia/pottenpannencz/pimicsimages/products/a1234/ivory.jpg?f=WebP&w=1000&q=85")
+        offer = product(url=url)
+        offer["image"] = picture.replace("ivory.jpg", "group.jpg")
+        detail = {"productUrl": parent, "name": offer["name"], "skuNumber": "A1234-V10", "ean": "0000000000017",
+                  "variants": [{"variantSKUNumber": "A1234-V09", "name": "Other colour",
+                                "mainImageThumbnail": offer["image"].replace("w=1000", "w=48")},
+                               {"variantSKUNumber": "A1234-V10", "name": offer["name"],
+                                "mainImageThumbnail": picture.replace("w=1000", "w=48")}]}
+        script = '<script>const productInfo = {skuId: 12, variantSKUNumber: "%s", detail: %s};</script>'
+        canonical = '<link rel="canonical" href="/p/synthetic/A1234-V10">'
+        selected = script % ("A1234-V10", json.dumps(detail))
+        html = canonical + page(offer) + selected
+        result = extract(html, url, identify=True)
+        self.assertEqual((result["offer"]["sku"], result["offer"]["gtin"], result["offer"]["price"], result["image_url"]),
+                         ("A1234-V10", "0000000000017", "249.90", picture))
+        for invalid in (html.replace(canonical, ""),
+                        canonical + page(product(url=parent + "/A1234-V09")) + selected,
+                        canonical + page(offer) + script % ("A1234-V09", json.dumps(detail)),
+                        canonical + page(offer) + script % ("A1234-V10", json.dumps(detail | {"skuNumber": "A1234-V09"})),
+                        canonical + page(offer) + script % ("A1234-V10", json.dumps(detail | {"productUrl": parent + "-other"}))):
+            self.assertEqual(extract(invalid, url)["status"], "needs_review")
+        without_selected_image = detail | {"variants": detail["variants"][:1]}
+        result = extract(canonical + page(offer) + script % ("A1234-V10", json.dumps(without_selected_image)), url)
         self.assertEqual(result["status"], "extracted")
         self.assertNotIn("image_url", result)
 
