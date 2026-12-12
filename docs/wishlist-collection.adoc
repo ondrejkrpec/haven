@@ -117,7 +117,7 @@ Allow at most three redirects, retaining original hostname and exact normalized 
 |Other hosts |Unsupported |Keep the entry and record unsupported without network access.
 |===
 
-Potten & Pannen images use the merchant's image host and Czech product image path. The path must contain the same SKU as the verified product detail.
+Potten & Pannen variant links can include a SKU suffix after the product slug. The canonical link, structured offer and selected merchant SKU must agree before the collector accepts the offer. Images use the merchant's image host and Czech product image path. For a variant link, the image must come from the selected variant's record and its path must identify the parent SKU.
 
 Datart assigns separate `.html` links to variants. The canonical link, primary Product and individual Offer must identify the saved link. The structured SKU must match the product heading. Offers available only in stores are recorded as limited availability. An explicitly sold-out offer with no displayed price preserves the last observed price. The preview uses a photo from Datart's image host when the structured image and primary gallery use the same image identifier. For discovery, the product heading and structured data must agree on a valid GTIN. Catalog results are leads that the worker rechecks against that GTIN.
 
