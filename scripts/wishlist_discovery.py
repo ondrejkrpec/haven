@@ -12,7 +12,7 @@ from scripts.wishlist_protocol import decode
 KULINA = "www.kulina.cz"
 SHOPTET = frozenset({"www.momenti.cz", "www.ifantazie.cz"})
 SHOPIFY = frozenset({"www.fabini.cz", "cz.roborock.com"})
-CATALOGS = SHOPTET | SHOPIFY | {DATART, KULINA, POTTEN}
+CATALOGS = SHOPTET | SHOPIFY | {DATART, FLAMARO, KULINA, POTTEN}
 MAX_RESULTS = 3
 MAX_BYTES = 2 * 1024 * 1024
 TRACKING = frozenset({"_pos", "_psq", "_psid", "_ss"})
@@ -77,13 +77,32 @@ def datart_links(page, query):
             and "product-box-link-box" in (node.attrs.get("class") or "").split())
 
 
+def flamaro_links(page, query):
+    results = [node for node in visible_nodes(page.root) if node.tag == "main"]
+    if len(results) != 1:
+        raise ValueError("catalog_products")
+    nodes = list(visible_nodes(results[0]))
+    headings = [" ".join(node.text().split()) for node in nodes if node.tag == "h1"]
+    if headings != [f'Výsledky vyhledávání "{query}"']:
+        raise ValueError("catalog_products")
+    lists = [node for node in nodes if node.attrs.get("id") == "items"]
+    if not lists and "Na Vámi zadaný výraz nebyl nalezen žádný výsledek" in results[0].text():
+        return ()
+    if len(lists) != 1:
+        raise ValueError("catalog_products")
+    return (node.attrs.get("href") for node in visible_nodes(lists[0]) if node.tag == "a"
+            and "item-link" in (node.attrs.get("class") or "").split())
+
+
 def links(shop, body, query=None):
-    if shop in SHOPTET or shop in (DATART, POTTEN):
+    if shop in SHOPTET or shop in (DATART, FLAMARO, POTTEN):
         page = Document()
         page.feed(body.decode("utf-8-sig"))
         page.close()
         if shop == DATART:
             found = datart_links(page, query)
+        elif shop == FLAMARO:
+            found = flamaro_links(page, query)
         elif shop == POTTEN:
             found = potten_links(page, query)
         else:
@@ -108,6 +127,9 @@ def catalog(shop, query):
         return search_kulina_catalog(query)
     if shop == DATART:
         path = "/vyhledavani?" + urlencode({"q": query})
+        media = "text/html"
+    elif shop == FLAMARO:
+        path = "/vyhledavani/vyhledej.htm?" + urlencode({"search": query})
         media = "text/html"
     elif shop == POTTEN:
         path = "/search?" + urlencode({"s": query})

@@ -26,9 +26,11 @@ VILGAIN_VARIANT = VILGAIN + "/small-10001"
 FLAMARO_URL = "https://www.flamaro.cz/synthetic-black.html"
 
 
-def flamaro_page(url=FLAMARO_URL, *, sku="SYNTHETIC-2", display="249,90 Kč", stock="skladem", **offer_extra):
+def flamaro_page(url=FLAMARO_URL, *, sku="SYNTHETIC-2", display="249,90 Kč", stock="skladem",
+                 manufacturer_fields=None, **offer_extra):
     record = product(url=url, **offer_extra)
-    record["productID"] = record.pop("sku")
+    del record["sku"]
+    record.update({"productID": "SYNTHETIC-2", **(manufacturer_fields or {})})
     del record["offers"]["url"]
     if record["offers"]["availability"] is None:
         del record["offers"]["availability"]
@@ -512,6 +514,42 @@ class FetchTests(unittest.TestCase):
             for url in (FLAMARO_URL + "?variant=another", "https://www.flamaro.cz/grily/"):
                 self.assertEqual(fetch.fetch(url, fetch.FLAMARO_ADAPTER)["reason"], "destination_denied")
             connect.assert_not_called()
+
+    def test_flamaro_binds_weber_gtin_to_exact_article_even_with_raw_newlines_in_reviews(self):
+        body = flamaro_page(sku="12345", manufacturer_fields={"brand": "Weber", "manufacturer": "Weber",
+                                                              "model": "12345", "productID": "12345",
+                                                              "review": {"reviewBody": "example\nreview"}})
+        body = body.replace(b"example\\nreview", b"example\nreview")
+        target = "https://www.weber.com/CZ/cs/gril/12345.html"
+        detail = (f'<link rel="canonical" href="{target}">'
+                  '<div class="product-detail product-wrapper" data-pid="12345" data-upc="000000000017"></div>').encode()
+        published = (200, {"Content-Type": "text/html"}, body)
+        redirect = (301, {"Location": target}, b"")
+        with self.responses(published, redirect, (200, {"Content-Type": "text/html"}, detail)) as (clients, connect):
+            result = fetch.fetch(FLAMARO_URL, fetch.FLAMARO_ADAPTER, preview=True, identify=True)
+            self.assertEqual(result["gtin"], "000000000017")
+            self.assertEqual(result["offer"]["sku"], "12345")
+            self.assertNotIn("weber_article", result["offer"])
+            self.assertEqual([call.args[0] for call in connect.call_args_list],
+                             ["www.flamaro.cz", "www.weber.com", "www.weber.com"])
+            self.assertEqual([client.request.call_args.args[1] for client in clients[1:]],
+                             ["/CZ/cs/12345.html", "/CZ/cs/gril/12345.html"])
+        for location in (target.replace("12345", "12346"), target.replace("www.weber.com", "other.example"),
+                         target.replace("/gril/", "/%2e%2e/"), target.replace("/cs/", "/sk/")):
+            with self.responses(published, (301, {"Location": location}, b"")) as (_, connect):
+                result = fetch.fetch(FLAMARO_URL, fetch.FLAMARO_ADAPTER, identify=True)
+                self.assertEqual(result["status"], "ok", result)
+                self.assertNotIn("gtin", result)
+                self.assertEqual(connect.call_count, 2)
+        for invalid in (detail.replace(b'data-pid="12345"', b'data-pid="12346"'),
+                        detail.replace(b'000000000017', b'000000000018'), detail + detail):
+            with self.responses(published, redirect, (200, {"Content-Type": "text/html"}, invalid)):
+                self.assertNotIn("gtin", fetch.fetch(FLAMARO_URL, fetch.FLAMARO_ADAPTER, identify=True))
+        with self.responses(published, (429, {"Retry-After": "100"}, b"")):
+            result = fetch.fetch(FLAMARO_URL, fetch.FLAMARO_ADAPTER, identify=True)
+            self.assertEqual(result["offer"]["price"], "249.90")
+            self.assertEqual(result["retry_after"], 86400)
+            self.assertNotIn("gtin", result)
 
     def test_flamaro_preserves_price_for_unavailable_items_and_ignores_unverified_photos(self):
         for display in ("249,90 Kč", None):

@@ -17,7 +17,7 @@ from scripts.wishlist_discovery import CATALOGS, KULINA, MAX_RESULTS, product_li
 from scripts.wishlist_domain import source_host
 from scripts.wishlist_extract import gtin_key
 from scripts.wishlist_language_contract import PRODUCT_CATEGORIES, discovery_query
-from scripts.wishlist_media import DATART, IMAGE_FRAME_LIMIT, image_url
+from scripts.wishlist_media import DATART, FLAMARO, IMAGE_FRAME_LIMIT, image_url
 from scripts.wishlist_socket import PeerServer
 
 
@@ -138,7 +138,8 @@ class PreviewServer(PeerServer):
         return True
 
     async def identify(self, host, url):
-        result = await self.fetcher({"url": url, "adapter": self.adapters[host]}, timeout=7 if host == KULINA else 4.5,
+        result = await self.fetcher({"url": url, "adapter": self.adapters[host]},
+                                    timeout=7 if host in (FLAMARO, KULINA) else 4.5,
                                     preview=True, identify=True)
         self.defer_host(host, result)
         return result
@@ -186,6 +187,8 @@ class PreviewServer(PeerServer):
                     if outcome["status"] != "ok":
                         checked = False
                         continue
+                    if not outcome.get("gtin") and self.clock() < self.retry_until.get(host, 0):
+                        return False, None
                     if gtin_key(outcome.get("gtin")) != gtin_key(barcode):
                         continue
                     link = product_link(host, outcome.get("variant_url", url))
@@ -227,7 +230,7 @@ class PreviewServer(PeerServer):
                 return {"status": "source_changed"}
             barcode = origin.get("gtin")
             if not gtin_key(barcode):
-                return {"status": "no_identity"}
+                return {"status": "retry_later" if self.clock() < self.retry_until.get(host, 0) else "no_identity"}
             query_task = None
 
             async def fallback_query():
