@@ -6,6 +6,7 @@ import struct
 from urllib.parse import unquote, urljoin, urlsplit
 
 POTTEN = "www.pottenpannen.cz"
+DATART = "www.datart.cz"
 
 # Add a CDN only for its corresponding merchant. Unlisted sources use a placeholder.
 IMAGE_HOSTS = {
@@ -18,6 +19,7 @@ IMAGE_HOSTS = {
     "vilgain.cz": {"cdn.vilgain.com"},
     "www.kulina.cz": {"www.kulina.cz"},
     POTTEN: {"pottenpannen-prod-images-azamdsashedcdrf0.a03.azurefd.net"},
+    DATART: {"image.datart.cz"},
 }
 MAX_IMAGE_BYTES = 512 * 1024
 MAX_IMAGE_SIDE = 4096
@@ -31,6 +33,7 @@ POTTEN_IMAGE = re.compile(
     r"/PottenPannenPROD/ppmedia/sharedmedia/pottenpannencz/pimicsimages/products/"
     r"(?P<sku>[a-z0-9-]{1,100})/[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png|webp)"
 )
+DATART_IMAGE = re.compile(r"/foto/(?:500|800)/[0-9]/[0-9]/[0-9]/(product_[0-9]{1,12}\.jpg)")
 
 
 def image_url(shop, value):
@@ -58,6 +61,8 @@ def image_url(shop, value):
             return None
         if shop == POTTEN and (parsed.query not in ("", "f=WebP&w=1000&q=85")
                                or not POTTEN_IMAGE.fullmatch(parsed.path)):
+            return None
+        if shop == DATART and (parsed.query or not DATART_IMAGE.fullmatch(parsed.path)):
             return None
         if shop == "www.ifantazie.cz" and parsed.hostname == "cdn.myshoptet.com":
             if not re.fullmatch(r"/usr/www\.ifantazie\.cz/user/shop/(?:big|detail|orig)/[\w .~()+-]+",

@@ -73,6 +73,42 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             links(shop, body, "0000000000024")
 
+    def test_datart_catalog_uses_only_product_tiles_for_the_requested_search(self):
+        shop = "www.datart.cz"
+        barcode = "0000000000017"
+        body = b'''<a class="product-box-link-box" href="/outside.html"></a>
+        <main class="js-search-page" data-query="0000000000017">
+          <div id="snippet--productBoxList">
+            <a class="product-box-link-box" href="/synthetic-black.html?utm_source=synthetic"></a>
+            <a class="product-box-link-box" href="/synthetic-black.html"></a>
+            <a class="product-box-link-box" href="/synthetic-white.html?variant=other"></a>
+            <a class="product-box-link-box" href="https://other.example/synthetic.html"></a>
+          </div>
+        </main>'''
+        self.assertEqual(links(shop, body, barcode), ["https://www.datart.cz/synthetic-black.html"])
+        with self.assertRaises(ValueError):
+            links(shop, body, "0000000000024")
+        empty = b'''<main class="js-search-page" data-query="0000000000017">
+          <div class="search-page-no-results" data-query="0000000000017"></div>
+        </main>'''
+        self.assertEqual(links(shop, empty, barcode), [])
+
+    async def test_datart_search_retries_standard_barcode_padding_and_rechecks_the_variant(self):
+        host = "www.datart.cz"
+        url = f"https://{host}/synthetic-black.html"
+        original = "0000000000017"
+        search = AsyncMock(side_effect=[[], [url]])
+        fetcher = AsyncMock(return_value={"status": "ok", "http_status": 200, "retry_after": 0, "gtin": original,
+                                          "offer": {"name": "Synthetic", "price": "249.90", "availability": "in_stock"}})
+        server = PreviewServer("/tmp/not-used.sock", ingress_uid=1000, fetcher=fetcher)
+        server.search_catalog = search
+        title = AsyncMock()
+        found, offer = await server.find_in_shop(host, "0" + original, title)
+        self.assertTrue(found)
+        self.assertEqual(offer["url"], url)
+        self.assertEqual([call.args for call in search.await_args_list], [(host, "0" + original), (host, original)])
+        title.assert_not_awaited()
+
     async def test_offer_search_verifies_matches_and_does_not_visit_attached_shops(self):
         origin = "https://www.momenti.cz/synthetic/"
         match = "https://www.ifantazie.cz/match/"
@@ -99,7 +135,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
             "url": origin, "existing_shops": ["www.fabini.cz"], "sku": "SYNTHETIC"}}
         result = await server.respond(command)
         self.assertFalse(result["committed"])
-        self.assertEqual(result["data"], {"status": "ready", "checked_shops": 3, "total_shops": 4, "offers": [
+        self.assertEqual(result["data"], {"status": "ready", "checked_shops": 4, "total_shops": 5, "offers": [
             {"url": match, "name": "Syntetická pánev 24 cm", "price": "100.00", "availability": "in_stock"}]})
         self.assertNotIn("www.fabini.cz", [call.args[0]["shop"] for call in catalogs.await_args_list])
         self.assertEqual([call.args[0]["query"] for call in catalogs.await_args_list

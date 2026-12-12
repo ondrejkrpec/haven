@@ -22,6 +22,7 @@ from wsgiref.simple_server import WSGIRequestHandler, make_server
 from playwright.sync_api import expect, sync_playwright
 
 from scripts.wishlist_collection import Collection
+from scripts.wishlist_extract import gtin_key
 from scripts.wishlist_domain import Wishlist
 from scripts.wishlist_product_preview import PreviewServer
 from scripts.wishlist_web_domain import WebApplication
@@ -64,7 +65,7 @@ async def fixture_discovery_query(_):
 
 
 async def fixture_catalog(payload, **_):
-    assert payload["query"] == "0000000000017"
+    assert gtin_key(payload["query"]) == gtin_key("0000000000017")
     urls = (["https://www.ifantazie.cz/synthetic-discovery/"] if payload["shop"] == "www.ifantazie.cz" else [])
     return {"http_status": 200, "retry_after": 0, "urls": urls}
 

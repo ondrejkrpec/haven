@@ -96,7 +96,7 @@ class WebDomainTests(unittest.TestCase):
         self.assertEqual(self.call("claim_offer_search", {})["code"], "idle")
         match = {"url": "https://www.ifantazie.cz/synthetic/", "name": "Synthetic", "price": "250.00",
                  "availability": "in_stock"}
-        result = {"status": "ready", "offers": [match], "checked_shops": 2, "total_shops": 5}
+        result = {"status": "ready", "offers": [match], "checked_shops": 2, "total_shops": 6}
         finish = {key: job[key] for key in ("entry_id", "token")} | {"result": result}
         wrong_shop = finish | {"result": result | {"offers": [match | {"url": args["url"]}]}}
         self.assertEqual(self.call("finish_offer_search", wrong_shop)["code"], "invalid_request")
@@ -115,7 +115,7 @@ class WebDomainTests(unittest.TestCase):
         first = self.call("claim_offer_search", {})["data"]
         self.now += timedelta(seconds=61)
         second = self.call("claim_offer_search", {})["data"]
-        result = {"status": "ready", "offers": [], "checked_shops": 4, "total_shops": 4}
+        result = {"status": "ready", "offers": [], "checked_shops": 4, "total_shops": 6}
         args = {"entry_id": entry["entry_id"], "token": first["token"], "result": result}
         self.assertEqual(self.call("finish_offer_search", args)["code"], "stale")
         self.assertTrue(self.change("update", entry, patch={"label": "Updated"})["committed"])
@@ -141,13 +141,39 @@ class WebDomainTests(unittest.TestCase):
                                     (entry["entry_id"],)).fetchone()[0], 1)
         found = {"url": "https://www.pottenpannen.cz/p/synthetic", "name": "Synthetic", "price": "249.00",
                  "availability": "in_stock"}
-        result = {"status": "ready", "offers": [found], "checked_shops": 5, "total_shops": 5}
+        result = {"status": "ready", "offers": [found], "checked_shops": 5, "total_shops": 6}
         self.assertEqual(self.call("finish_offer_search", {"entry_id": job["entry_id"], "token": job["token"],
                                                             "result": result})["code"], "ok")
         self.assertEqual(self.call("claim_offer_search", {})["code"], "idle")
         current = self.get(entry)
         self.assertEqual(current["automatic_offers"]["offers"], [found])
         self.assertEqual(len(current["offers"]), 1)
+
+    def test_datart_rollout_requeues_both_saved_matches_and_existing_datart_links_once(self):
+        other = self.add()
+        self.observe(gtin="0000000000017")
+        datart_url = "https://www.datart.cz/synthetic-black.html"
+        datart = self.call("add", {"url": datart_url})["data"]["entry"]
+        db = self.domain.store.db
+        for shop in ("www.kulina.cz", "www.pottenpannen.cz"):
+            db.execute("INSERT INTO metadata VALUES (?, ?)", ("offer_search:catalog:" + shop + ":" + OWNER, "done"))
+        db.execute("DELETE FROM offer_search_jobs WHERE entry_id=?", (datart["entry_id"],))
+        db.execute("UPDATE offer_search_jobs SET result=?, attempts=3 WHERE entry_id=?",
+                   ('{"status":"ready","offers":[],"checked_shops":5,"total_shops":5}', other["entry_id"]))
+        self.now += timedelta(seconds=31)
+        match = {"url": datart_url, "name": "Synthetic", "price": "249.90", "availability": "in_stock"}
+        job = self.call("claim_offer_search", {})["data"]
+        self.assertEqual(job["entry_id"], other["entry_id"])
+        result = {"status": "ready", "offers": [match], "checked_shops": 1, "total_shops": 6}
+        self.assertEqual(self.call("finish_offer_search", {"entry_id": job["entry_id"], "token": job["token"],
+                                                            "result": result})["code"], "ok")
+        self.assertEqual(self.get(other)["automatic_offers"]["offers"], [match])
+        self.assertEqual(len(self.get(other)["offers"]), 1)
+        job = self.call("claim_offer_search", {})["data"]
+        self.assertEqual(job["source"]["url"], datart_url)
+        self.assertEqual(self.call("finish_offer_search", {"entry_id": job["entry_id"], "token": job["token"],
+                                                            "result": {"status": "no_identity"}})["code"], "ok")
+        self.assertEqual(self.call("claim_offer_search", {})["code"], "idle")
 
     def test_price_watch_crosses_once_and_rearms_only_after_verified_rebound(self):
         entry = self.add()

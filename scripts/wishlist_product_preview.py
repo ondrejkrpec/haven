@@ -17,7 +17,7 @@ from scripts.wishlist_discovery import CATALOGS, KULINA, MAX_RESULTS, product_li
 from scripts.wishlist_domain import source_host
 from scripts.wishlist_extract import gtin_key
 from scripts.wishlist_language_contract import PRODUCT_CATEGORIES, discovery_query
-from scripts.wishlist_media import IMAGE_FRAME_LIMIT, image_url
+from scripts.wishlist_media import DATART, IMAGE_FRAME_LIMIT, image_url
 from scripts.wishlist_socket import PeerServer
 
 
@@ -163,6 +163,13 @@ class PreviewServer(PeerServer):
         try:
             async with asyncio.timeout(16):
                 urls = await self.search_catalog(host, barcode)
+                if host == DATART and urls == []:
+                    # The catalog indexes barcodes with the merchant's original padding.
+                    if len(barcode) == 12:
+                        urls = await self.search_catalog(host, "0" + barcode)
+                    for width in (13, 12):
+                        if urls == [] and len(barcode) > width and not barcode[:-width].strip("0"):
+                            urls = await self.search_catalog(host, barcode[-width:])
                 if host != KULINA and urls == [] and (words := await query()) and words != barcode:
                     urls = await self.search_catalog(host, words)
                 if urls is None:

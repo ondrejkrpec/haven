@@ -5,13 +5,14 @@ import json
 import re
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
-from scripts.wishlist_extract import Document, POTTEN, POTTEN_PRODUCT_PATH, identity
+from scripts.wishlist_extract import DATART_PRODUCT_PATH, Document, POTTEN_PRODUCT_PATH, identity, visible_nodes
+from scripts.wishlist_media import DATART, POTTEN
 from scripts.wishlist_protocol import decode
 
 KULINA = "www.kulina.cz"
 SHOPTET = frozenset({"www.momenti.cz", "www.ifantazie.cz"})
 SHOPIFY = frozenset({"www.fabini.cz", "cz.roborock.com"})
-CATALOGS = SHOPTET | SHOPIFY | {KULINA, POTTEN}
+CATALOGS = SHOPTET | SHOPIFY | {DATART, KULINA, POTTEN}
 MAX_RESULTS = 3
 MAX_BYTES = 2 * 1024 * 1024
 TRACKING = frozenset({"_pos", "_psq", "_psid", "_ss"})
@@ -26,9 +27,10 @@ def product_link(shop, value):
         parsed = urlsplit(urljoin(f"https://{shop}", value))
         if (parsed.scheme != "https" or parsed.netloc != shop or parsed.fragment):
             return None
-        if shop == POTTEN:
+        if shop in (DATART, POTTEN):
             _, path, query = identity(parsed.geturl())
-            return f"https://{shop}{path}" if not query and POTTEN_PRODUCT_PATH.fullmatch(path) else None
+            pattern = DATART_PRODUCT_PATH if shop == DATART else POTTEN_PRODUCT_PATH
+            return f"https://{shop}{path}" if not query and pattern.fullmatch(path) else None
         if not re.fullmatch(r"/(?:products/)?[a-z0-9][a-z0-9-]*/?", parsed.path):
             return None
         query = parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=12)
@@ -59,12 +61,30 @@ def potten_links(page, query):
     return (product.get("productUrl") for product in models[0]["products"] if isinstance(product, dict))
 
 
+def datart_links(page, query):
+    results = [node for node in visible_nodes(page.root) if node.attrs.get("data-query") == query
+               and "js-search-page" in (node.attrs.get("class") or "").split()]
+    if len(results) != 1:
+        raise ValueError("catalog_products")
+    nodes = list(visible_nodes(results[0]))
+    lists = [node for node in nodes if node.attrs.get("id") == "snippet--productBoxList"]
+    if not lists and any(node.attrs.get("data-query") == query
+                         and "search-page-no-results" in (node.attrs.get("class") or "").split() for node in nodes):
+        return ()
+    if len(lists) != 1:
+        raise ValueError("catalog_products")
+    return (node.attrs.get("href") for node in visible_nodes(lists[0]) if node.tag == "a"
+            and "product-box-link-box" in (node.attrs.get("class") or "").split())
+
+
 def links(shop, body, query=None):
-    if shop in SHOPTET or shop == POTTEN:
+    if shop in SHOPTET or shop in (DATART, POTTEN):
         page = Document()
         page.feed(body.decode("utf-8-sig"))
         page.close()
-        if shop == POTTEN:
+        if shop == DATART:
+            found = datart_links(page, query)
+        elif shop == POTTEN:
             found = potten_links(page, query)
         else:
             found = (node.attrs.get("href") for node in page.nodes if node.tag == "a"
@@ -86,7 +106,10 @@ def catalog(shop, query):
         return result
     if shop == KULINA:
         return search_kulina_catalog(query)
-    if shop == POTTEN:
+    if shop == DATART:
+        path = "/vyhledavani?" + urlencode({"q": query})
+        media = "text/html"
+    elif shop == POTTEN:
         path = "/search?" + urlencode({"s": query})
         media = "text/html"
     elif shop in SHOPTET:
