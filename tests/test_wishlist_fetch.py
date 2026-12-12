@@ -23,6 +23,31 @@ URL = "https://www.fabini.cz/products/synthetic?variant=two"
 ADAPTER = "fabini-jsonld-v1"
 VILGAIN = "https://vilgain.cz/synthetic"
 VILGAIN_VARIANT = VILGAIN + "/small-10001"
+FLAMARO_URL = "https://www.flamaro.cz/synthetic-black.html"
+
+
+def flamaro_page(url=FLAMARO_URL, *, sku="SYNTHETIC-2", display="249,90 Kč", stock="skladem", **offer_extra):
+    record = product(url=url, **offer_extra)
+    record["productID"] = record.pop("sku")
+    del record["offers"]["url"]
+    if record["offers"]["availability"] is None:
+        del record["offers"]["availability"]
+    image = "/files/products_images/large/s/synthetic%2C_black.jpg"
+    original = image.replace("/large/", "/xlarge/")
+    prices = f'<strong>{display}</strong>' if display else ""
+    return (f'<link rel="canonical" href="{url}"><meta property="og:url" content="{url}">'
+            f'<meta property="og:image" content="https://www.flamaro.cz{original}">' + page(record) + f'''
+      <section class="product-detail js-product-detail">
+        <h1>Synthetic product</h1>
+        <a data-fancybox="gallery[]" data-caption="Synthetic product" href="{original}"><img src="{image}"></a>
+        <div class="code"><strong>Kód:</strong> {sku}</div>
+        <a href="/synthetic-white.html">Other variant, 199 Kč</a>
+        <form class="order popup_insert">
+          <div class="prices"><s>399 Kč</s>{prices}<small>Včetně DPH</small></div>
+          <strong class="availability"><span>{stock}</span></strong>
+        </form>
+      </section>
+      <aside><div class="prices"><strong>99 Kč</strong></div></aside>''').encode()
 
 
 def vilgain_page(*, offers=None, price="249,90 Kč", selected="/synthetic/small-10001",
@@ -453,6 +478,56 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(outcome["offer"]["availability"], expected)
             self.assertEqual(outcome["gtin"], "0000000000017")
             self.assertEqual(outcome["image_url"], "https://image.datart.cz/foto/500/1/2/3/product_123.jpg")
+
+    def test_flamaro_preview_and_collection_verify_the_exact_public_offer(self):
+        body = flamaro_page()
+        for preview in (True, False):
+            with self.responses((200, {"Content-Type": "text/html"}, body)):
+                outcome = fetch.fetch(FLAMARO_URL + "?utm_source=synthetic", fetch.FLAMARO_ADAPTER,
+                                      preview=preview, identify=True)
+            self.assertEqual(outcome["status"], "ok", outcome)
+            self.assertEqual(outcome["offer"]["sku"], "SYNTHETIC-2")
+            self.assertEqual(outcome["offer"]["price"], "249.90")
+            self.assertEqual(outcome["offer"]["availability"], "in_stock")
+            self.assertEqual(outcome["image_url"],
+                             "https://www.flamaro.cz/files/products_images/large/s/synthetic%2C_black.jpg")
+            self.assertNotIn("gtin", outcome)
+            self.assertNotIn("variant_url", outcome)
+
+    def test_flamaro_rejects_unverified_variant_price_or_stock(self):
+        invalid = (flamaro_page(FLAMARO_URL.replace("black", "white")), flamaro_page(sku="OTHER"),
+                   flamaro_page(display="199 Kč"), flamaro_page(display=None), flamaro_page(priceCurrency="EUR"),
+                   flamaro_page(validForMemberTier="Club"), flamaro_page(eligibleQuantity={"minValue": 2}),
+                   flamaro_page(stock=""), flamaro_page(stock="na dotaz"),
+                   flamaro_page() + page(product()).encode(),
+                   flamaro_page().replace(b'<div class="prices">', b'<div class="prices" hidden>'))
+        for html in invalid:
+            with self.responses((200, {"Content-Type": "text/html"}, html)):
+                self.assertEqual(fetch.fetch(FLAMARO_URL, fetch.FLAMARO_ADAPTER)["reason"], "offer_unverified")
+        for status in (403, 429, 503):
+            with self.responses((status, {"Retry-After": "90"}, b"")):
+                result = fetch.fetch(FLAMARO_URL, fetch.FLAMARO_ADAPTER)
+                self.assertEqual(result["retry_after"], 90)
+        with patch.object(fetch, "connection") as connect:
+            for url in (FLAMARO_URL + "?variant=another", "https://www.flamaro.cz/grily/"):
+                self.assertEqual(fetch.fetch(url, fetch.FLAMARO_ADAPTER)["reason"], "destination_denied")
+            connect.assert_not_called()
+
+    def test_flamaro_preserves_price_for_unavailable_items_and_ignores_unverified_photos(self):
+        for display in ("249,90 Kč", None):
+            with self.responses((200, {"Content-Type": "text/html"},
+                                 flamaro_page(display=display, stock="na dotaz", availability=None))):
+                result = fetch.fetch(FLAMARO_URL, fetch.FLAMARO_ADAPTER)
+            self.assertEqual(result["reason"], "source_out_of_stock")
+            self.assertEqual(result["offer"]["availability"], "out_of_stock")
+            self.assertIsNone(result["offer"]["price"])
+        for src in (b"/files/products_images/large/s/another.jpg", b"https://other.example/black.jpg",
+                    b"/files/products_images/large/s/%2e%2e%2fother.jpg", b"https://[invalid"):
+            body = flamaro_page().replace(b"/files/products_images/large/s/synthetic%2C_black.jpg", src)
+            with self.responses((200, {"Content-Type": "text/html"}, body)):
+                result = fetch.fetch(FLAMARO_URL, fetch.FLAMARO_ADAPTER)
+            self.assertEqual(result["status"], "ok", result)
+            self.assertNotIn("image_url", result)
 
     def test_datart_rejects_mismatched_and_conditional_offers_and_allows_explicit_unpriced_stock(self):
         url = "https://www.datart.cz/synthetic-black.html"

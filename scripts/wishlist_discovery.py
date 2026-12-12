@@ -5,8 +5,8 @@ import json
 import re
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
-from scripts.wishlist_extract import DATART_PRODUCT_PATH, Document, POTTEN_PRODUCT_PATH, identity, visible_nodes
-from scripts.wishlist_media import DATART, POTTEN
+from scripts.wishlist_extract import Document, HTML_PRODUCT_PATH, POTTEN_PRODUCT_PATH, identity, visible_nodes
+from scripts.wishlist_media import DATART, FLAMARO, POTTEN
 from scripts.wishlist_protocol import decode
 
 KULINA = "www.kulina.cz"
@@ -27,9 +27,9 @@ def product_link(shop, value):
         parsed = urlsplit(urljoin(f"https://{shop}", value))
         if (parsed.scheme != "https" or parsed.netloc != shop or parsed.fragment):
             return None
-        if shop in (DATART, POTTEN):
+        if shop in (DATART, FLAMARO, POTTEN):
             _, path, query = identity(parsed.geturl())
-            pattern = DATART_PRODUCT_PATH if shop == DATART else POTTEN_PRODUCT_PATH
+            pattern = POTTEN_PRODUCT_PATH if shop == POTTEN else HTML_PRODUCT_PATH
             return f"https://{shop}{path}" if not query and pattern.fullmatch(path) else None
         if not re.fullmatch(r"/(?:products/)?[a-z0-9][a-z0-9-]*/?", parsed.path):
             return None

@@ -7,6 +7,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 POTTEN = "www.pottenpannen.cz"
 DATART = "www.datart.cz"
+FLAMARO = "www.flamaro.cz"
 
 # Add a CDN only for its corresponding merchant. Unlisted sources use a placeholder.
 IMAGE_HOSTS = {
@@ -20,6 +21,7 @@ IMAGE_HOSTS = {
     "www.kulina.cz": {"www.kulina.cz"},
     POTTEN: {"pottenpannen-prod-images-azamdsashedcdrf0.a03.azurefd.net"},
     DATART: {"image.datart.cz"},
+    FLAMARO: {FLAMARO},
 }
 MAX_IMAGE_BYTES = 512 * 1024
 MAX_IMAGE_SIDE = 4096
@@ -63,6 +65,10 @@ def image_url(shop, value):
                                or not POTTEN_IMAGE.fullmatch(parsed.path)):
             return None
         if shop == DATART and (parsed.query or not DATART_IMAGE.fullmatch(parsed.path)):
+            return None
+        if shop == FLAMARO and (parsed.query or not re.fullmatch(
+                r"/files/products_images/large/[a-z0-9]/[\w .,+()-]+\.(?:jpe?g|png|webp)",
+                unquote(parsed.path, errors="strict"), re.IGNORECASE)):
             return None
         if shop == "www.ifantazie.cz" and parsed.hostname == "cdn.myshoptet.com":
             if not re.fullmatch(r"/usr/www\.ifantazie\.cz/user/shop/(?:big|detail|orig)/[\w .~()+-]+",
