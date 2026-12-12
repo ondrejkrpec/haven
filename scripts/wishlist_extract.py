@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
-from scripts.wishlist_media import POTTEN, product_image
+from scripts.wishlist_media import DATART, POTTEN, image_url, product_image
 
 MAX_BYTES = 4 * 1024 * 1024
 VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
@@ -18,6 +18,8 @@ AVAILABILITY = {
     "Discontinued": "discontinued",
 }
 POTTEN_PRODUCT_PATH = re.compile(r"/p/[a-z0-9][a-z0-9-]*")
+DATART_PRODUCT_PATH = re.compile(r"/[a-z0-9][a-z0-9-]*\.html")
+DATART_STOCK_LABELS = {"state-inStock": "in_stock", "state-atSupplier": "backorder", "state-onlyPickup": "limited"}
 GTIN_FIELDS = ("gtin", "gtin8", "gtin12", "gtin13", "gtin14")
 
 
@@ -139,6 +141,14 @@ def ifantazie_availability(product):
     return None
 
 
+def displayed_czk(text):
+    match = re.fullmatch(r"([0-9]{1,9}|[0-9]{1,3}(?: [0-9]{3})+)(?:,([0-9]{1,2}))? Kč", " ".join(text.split()))
+    if not match:
+        raise ExtractionError("offer_unverified")
+    whole, fraction = match.groups()
+    return amount(whole.replace(" ", "") + "." + (fraction or "00"))
+
+
 def kulina_public_price(product):
     prices = []
     pending = [(product, False)]
@@ -150,16 +160,12 @@ def kulina_public_price(product):
             continue
         in_price |= "p-final-price-wrapper" in classes
         if in_price and "price-final-holder" in classes:
-            prices.append(" ".join(node.text().split()))
+            prices.append(node.text())
         pending.extend((child, in_price) for child in node.children
                        if isinstance(child, Node) and "itemscope" not in child.attrs)
     if len(prices) != 1:
         raise ExtractionError("offer_unverified")
-    match = re.fullmatch(r"([0-9]{1,9}|[0-9]{1,3}(?: [0-9]{3})+)(?:,([0-9]{1,2}))? Kč", prices[0])
-    if not match:
-        raise ExtractionError("offer_unverified")
-    whole, fraction = match.groups()
-    return amount(whole.replace(" ", "") + "." + (fraction or "00"))
+    return displayed_czk(prices[0])
 
 
 def json_products(value, depth=0):
@@ -282,7 +288,7 @@ def gtin_key(value):
     return value.zfill(14) if weighted % 10 == 0 else None
 
 
-def exact_offer(products, requested, required_condition, *, identify=False):
+def exact_offer(products, requested, required_condition, *, identify=False, allow_unpriced=False):
     candidates, sources, images = {}, set(), set()
     barcodes = []
     for product, source in products:
@@ -302,7 +308,7 @@ def exact_offer(products, requested, required_condition, *, identify=False):
             availability = AVAILABILITY.get(type_name(one(offer, "availability")))
             if availability is None:
                 raise ExtractionError("unknown_availability")
-            if requested[0] == POTTEN and availability == "out_of_stock":
+            if (requested[0] == POTTEN or allow_unpriced) and availability == "out_of_stock":
                 currency, price = None, None
             else:
                 currency = one(offer, "priceCurrency")
@@ -359,6 +365,66 @@ def potten_product(products, document, requested):
     return [({**product, "sku": sku, "gtin13": detail.get("ean")}, evidence)]
 
 
+def visible_nodes(root):
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if (node.tag in {"dialog", "noscript", "script", "template"} or "hidden" in node.attrs
+                or node.attrs.get("aria-hidden") == "true"
+                or "hidden" in (node.attrs.get("class") or "").split()):
+            continue
+        yield node
+        pending.extend(child for child in reversed(node.children) if isinstance(child, Node))
+
+
+def datart_offer(document, requested, *, identify):
+    scripts = [node for node in document.nodes if node.tag == "script"
+               and node.attrs.get("id") == "product-detail-micro-data"
+               and node.attrs.get("type") == "application/ld+json"]
+    details = [node for node in visible_nodes(document.root)
+               if "product-detail-essential" in (node.attrs.get("class") or "").split()]
+    if len(scripts) != 1 or len(details) != 1:
+        raise ExtractionError("offer_unverified")
+    product = json.loads(scripts[0].text(), parse_float=Decimal, parse_constant=invalid_constant)
+    if (not isinstance(product, dict) or "Product" not in types(product)
+            or any(identity(one(product, key)) != requested for key in ("@id", "mainEntityOfPage"))):
+        raise ExtractionError("offer_unverified")
+    offers = values(product, "offers")
+    if len(offers) != 1 or not isinstance(offers[0], dict) or identity(one(offers[0], "url")) != requested:
+        raise ExtractionError("offer_unverified")
+    detail = list(visible_nodes(details[0]))
+    headings = [node for node in detail if node.tag == "h1"
+                and "product-detail-title" in (node.attrs.get("class") or "").split()]
+    if len(headings) != 1 or headings[0].attrs.get("data-match") != one(product, "sku"):
+        raise ExtractionError("offer_unverified")
+    structured = offers[0]
+    if type_name(one(structured, "availability")) == "InStoreOnly":
+        structured = {**structured, "availability": "LimitedAvailability"}
+    prices = [node.text() for node in detail if node.attrs.get("data-qa") == "actual-price"]
+    offer, _, image = exact_offer([(product | {"offers": structured}, "jsonld")], requested, "NewCondition",
+                                  allow_unpriced=not prices)
+    if offer is None or (offer["price"] is not None and (
+            offer["currency"] != "CZK" or len(prices) != 1
+            or offer["price"] != displayed_czk(prices[0].strip().removeprefix("Cena s DPH:")))):
+        raise ExtractionError("offer_unverified")
+    for node in detail:
+        classes = (node.attrs.get("class") or "").split()
+        if "js-product-availability-state" in classes and any(
+                DATART_STOCK_LABELS[label] != offer["availability"] for label in DATART_STOCK_LABELS.keys() & set(classes)):
+            raise ExtractionError("offer_unverified")
+    barcode = headings[0].attrs.get("data-ean")
+    codes = {gtin_key(str(value)) for record in (product, structured)
+             for key in GTIN_FIELDS for value in values(record, key)}
+    if identify and gtin_key(barcode) and codes == {gtin_key(barcode)}:
+        offer["gtin"] = barcode
+    images = [image_url(DATART, node.attrs.get("src")) for node in detail
+              if node.tag == "img" and node.attrs.get("data-qa") == "product-gallery-main-image"]
+    if image and len(images) == 1 and images[0]:
+        if urlsplit(images[0]).path.split("/", 3)[-1] == urlsplit(image).path.split("/", 3)[-1]:
+            return offer, images[0]
+    return offer, None
+
+
 def extract(html, source_url, *, http_status=200, required_condition=None, resolve_fabini_variant=False, identify=False):
     """Return a candidate; a shop can additionally require an explicit item condition."""
     output = {"schema_version": 1, "http_status": http_status, "model_calls": 0}
@@ -383,6 +449,13 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
                      if n.tag == "link" and n.attrs.get("rel") == "canonical"]
         if any(url[:2] != requested[:2] for url in canonical):
             raise ExtractionError("canonical_mismatch")
+        if requested[0] == DATART:
+            if not DATART_PRODUCT_PATH.fullmatch(requested[1]) or requested[2] or set(canonical) != {requested}:
+                raise ExtractionError("offer_unverified")
+            offer, image = datart_offer(document, requested, identify=identify)
+            result = {**output, "status": "extracted", "reason": "structured_offer_candidate",
+                      "evidence": ["jsonld"], "offer": offer}
+            return result | {"image_url": image} if image else result
         if kulina and set(canonical) != {requested}:
             raise ExtractionError("canonical_mismatch")
         products = []

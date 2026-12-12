@@ -6,9 +6,10 @@ import re
 from uuid import uuid4
 
 from scripts.wishlist_collection import pinned_variant
-from scripts.wishlist_discovery import CATALOGS, KULINA, POTTEN, product_link
+from scripts.wishlist_discovery import CATALOGS, KULINA, product_link
 from scripts.wishlist_domain import canonical, source_host, stamp
 from scripts.wishlist_extract import AVAILABILITY, gtin_key
+from scripts.wishlist_media import DATART, POTTEN
 from scripts.wishlist_price_watch import cents
 
 MAX_ATTEMPTS = 3
@@ -78,7 +79,7 @@ def duplicates(db, owner, args):
 
 def claim(domain, db, now):
     owner, current = domain.owner_id, stamp(now)
-    for catalog in (KULINA, POTTEN):
+    for catalog in (KULINA, POTTEN, DATART):
         enqueue_catalog_existing(db, owner, current, catalog)
     if db.execute("""SELECT 1 FROM offer_search_jobs WHERE owner_id=? AND result IS NULL
         AND token IS NOT NULL AND next_attempt_at>? LIMIT 1""", (owner, current)).fetchone():

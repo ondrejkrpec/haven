@@ -18,7 +18,7 @@ import tempfile
 from urllib.parse import urlencode, urljoin, urlsplit
 
 from scripts import wishlist_alza_history as alza_history
-from scripts.wishlist_collection import ADAPTERS, KULINA_ADAPTER, POTTEN_ADAPTER, VILGAIN_ADAPTER, validate_result
+from scripts.wishlist_collection import ADAPTERS, DATART_ADAPTER, KULINA_ADAPTER, POTTEN_ADAPTER, VILGAIN_ADAPTER, validate_result
 from scripts.wishlist_discovery import product_link
 from scripts.wishlist_domain import source_host
 from scripts.wishlist_extract import MAX_BYTES, ExtractionError, extract, gtin_key, identity
@@ -30,7 +30,7 @@ CURL_HOSTS = frozenset({"www.fabini.cz", "www.kulina.cz"})
 REQUIRED_EVIDENCE = {"momenti-microdata-v1": "microdata", "fabini-jsonld-v1": "jsonld",
                      "ifantazie-microdata-v1": "microdata", "alza-public-price-v1": "jsonld",
                      "intimissimi-public-price-v1": "jsonld", "roborock-shopify-v1": "jsonld", VILGAIN_ADAPTER: "jsonld",
-                     KULINA_ADAPTER: "heureka_feed", POTTEN_ADAPTER: "jsonld"}
+                     KULINA_ADAPTER: "heureka_feed", POTTEN_ADAPTER: "jsonld", DATART_ADAPTER: "jsonld"}
 
 
 class FetchError(ValueError):
@@ -354,7 +354,7 @@ def fetch_product_page(url, adapter, *, preview=False, identify=False):
             return failure("unsupported_shop", status="unsupported")
         if ADAPTERS.get(host) != adapter:
             raise FetchError("destination_denied")
-        if adapter == POTTEN_ADAPTER and not product_link(host, url):
+        if adapter in (DATART_ADAPTER, POTTEN_ADAPTER) and not product_link(host, url):
             raise FetchError("destination_denied")
         parse_vilgain = None
         if adapter == VILGAIN_ADAPTER:
@@ -377,7 +377,7 @@ def fetch_product_page(url, adapter, *, preview=False, identify=False):
                 response = client.getresponse()
                 status = response.status
                 retry = retry_delay(response.getheader("Retry-After"))
-                if adapter == KULINA_ADAPTER and retry and status not in (401, 403, 429):
+                if adapter in (DATART_ADAPTER, KULINA_ADAPTER) and retry and status not in (401, 403, 429):
                     return failure("source_http_error", http_status=status, retry_after=retry)
                 if status in (301, 302, 303, 307, 308):
                     location = response.getheader("Location")

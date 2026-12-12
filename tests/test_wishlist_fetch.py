@@ -94,6 +94,28 @@ def kulina_page(url, *, visible_price="249,90 Kč"):
     return f'<link rel="canonical" href="{url}">'.encode() + html.replace(b"</main>", variant + prices + b"</main>")
 
 
+def datart_page(url, *, display="1&nbsp;249,90 Kč", sku="SYNTHETIC-1", barcode="0000000000017",
+                availability="InStock", stock_class="state-inStock", **offer_fields):
+    record = product(url=url, price="1249.90") | {"@id": url, "mainEntityOfPage": url, "sku": sku,
+                                                 "gtin": barcode, "image": "https://image.datart.cz/foto/800/1/2/3/product_123.jpg"}
+    record["offers"].update(itemCondition="NewCondition", availability=availability, **offer_fields)
+    if display is None:
+        record["offers"].pop("price")
+        price_html = ""
+    else:
+        price_html = f'<div data-qa="actual-price"><span class="sr-only">Cena s DPH: </span>{display}</div>'
+    return f'''<link rel="canonical" href="{url}">
+    <script type="application/ld+json" id="product-detail-micro-data">{json.dumps(record)}</script>
+    <main class="product-detail-essential">
+      <h1 class="product-detail-title" data-match="{sku}" data-ean="{barcode}">Synthetic product</h1>
+      <img data-qa="product-gallery-main-image" src="https://image.datart.cz/foto/500/1/2/3/product_123.jpg">
+      <div class="js-product-availability-state {stock_class}"></div>
+      <s>1 399 Kč</s>{price_html}
+      <div hidden data-qa="actual-price">999 Kč</div>
+    </main>
+    <div data-qa="actual-price">199 Kč</div>'''.encode()
+
+
 def alza_page(records, *, display="249,90", classes="ads-pb--basic", extra=""):
     return (page(records) + f'''<div data-testid="price-primary">
       <span data-slot="pb-wrapper" class="ads-pb {classes}">
@@ -417,6 +439,47 @@ class FetchTests(unittest.TestCase):
         for invalid in (html.replace(label + b"</main>", b"</main>" + label), html.replace(label, label * 2)):
             with self.responses((200, {"Content-Type": "text/html"}, invalid)):
                 self.assertEqual(fetch.fetch(url, "ifantazie-microdata-v1")["reason"], "offer_unverified")
+
+    def test_datart_preview_and_collection_verify_exact_variant_price_stock_and_photo(self):
+        url = "https://www.datart.cz/synthetic-black.html"
+        for preview, stock, label, expected in ((True, "InStoreOnly", "state-onlyPickup", "limited"),
+                                                 (False, "InStock", "state-inStock", "in_stock"),
+                                                 (False, "BackOrder", "state-atSupplier", "backorder")):
+            body = datart_page(url, availability=stock, stock_class=label)
+            with self.responses((200, {"Content-Type": "text/html"}, body)):
+                outcome = fetch.fetch(url + "?utm_source=synthetic", fetch.DATART_ADAPTER, preview=preview, identify=True)
+            self.assertEqual(outcome["status"], "ok", outcome)
+            self.assertEqual(outcome["offer"]["price"], "1249.90")
+            self.assertEqual(outcome["offer"]["availability"], expected)
+            self.assertEqual(outcome["gtin"], "0000000000017")
+            self.assertEqual(outcome["image_url"], "https://image.datart.cz/foto/500/1/2/3/product_123.jpg")
+
+    def test_datart_rejects_mismatched_and_conditional_offers_and_allows_explicit_unpriced_stock(self):
+        url = "https://www.datart.cz/synthetic-black.html"
+        body = datart_page(url)
+        invalid = (datart_page(url, display="999 Kč"), datart_page(url, validForMemberTier="Club"),
+                   datart_page(url, priceCurrency="EUR"), datart_page(url, display=None),
+                   datart_page(url, stock_class="state-onlyPickup"), datart_page(url.replace("black", "white")),
+                   body.replace(b'data-match="SYNTHETIC-1"', b'data-match="SYNTHETIC-2"'))
+        for html in invalid:
+            with self.responses((200, {"Content-Type": "text/html"}, html)):
+                self.assertEqual(fetch.fetch(url, fetch.DATART_ADAPTER)["reason"], "offer_unverified")
+        ambiguous_metadata = body.replace(b'data-ean="0000000000017"', b'data-ean="0000000000024"').replace(
+            b'/500/1/2/3/product_123.jpg', b'/500/1/2/3/product_456.jpg')
+        with self.responses((200, {"Content-Type": "text/html"}, ambiguous_metadata)):
+            outcome = fetch.fetch(url, fetch.DATART_ADAPTER, identify=True)
+        self.assertEqual(outcome["status"], "ok")
+        self.assertNotIn("gtin", outcome)
+        self.assertNotIn("image_url", outcome)
+        sold_out = datart_page(url, display=None, availability="OutOfStock", stock_class="")
+        with self.responses((200, {"Content-Type": "text/html"}, sold_out)):
+            outcome = fetch.fetch(url, fetch.DATART_ADAPTER)
+        self.assertEqual(outcome["reason"], "source_out_of_stock")
+        self.assertIsNone(outcome["offer"]["price"])
+        with self.responses((429, {"Retry-After": "90"}, b"")):
+            self.assertEqual(fetch.fetch(url, fetch.DATART_ADAPTER)["retry_after"], 90)
+        for suffix in ("?variant=other", "?do=addToBasket"):
+            self.assertEqual(fetch.fetch(url + suffix, fetch.DATART_ADAPTER)["reason"], "destination_denied")
 
     def test_kulina_direct_preview_and_collection_use_visible_price_and_exact_variant(self):
         url = "https://www.kulina.cz/synthetic-pan-24-cm/"
