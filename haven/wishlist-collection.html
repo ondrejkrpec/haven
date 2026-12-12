@@ -553,6 +553,11 @@
 <td class="tableblock halign-left valign-top"><p class="tableblock">Exact Czech product URL, merchant SKU and EAN from the selected product detail, with public CZK price and availability from its structured offer.</p></td>
 </tr>
 <tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>www.datart.cz</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>datart-jsonld-v1</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Exact Czech product detail and SKU, with the structured new-item offer checked against the public CZK price displayed on that detail.</p></td>
+</tr>
+<tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Other hosts</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Unsupported</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Keep the entry and record unsupported without network access.</p></td>
@@ -561,6 +566,9 @@
 </table>
 <div class="paragraph">
 <p>Potten &amp; Pannen images use the merchant&#8217;s image host and Czech product image path. The path must contain the same SKU as the verified product detail.</p>
+</div>
+<div class="paragraph">
+<p>Datart assigns separate <code>.html</code> links to variants. The canonical link, primary Product and individual Offer must identify the saved link. The structured SKU must match the product heading. Offers available only in stores are recorded as limited availability. An explicitly sold-out offer with no displayed price preserves the last observed price. The preview uses a photo from Datart&#8217;s image host when the structured image and primary gallery use the same image identifier. For discovery, the product heading and structured data must agree on a valid GTIN. Catalog results are leads that the worker rechecks against that GTIN.</p>
 </div>
 <div class="paragraph">
 <p>Priced observations require a nonempty SKU, positive two-decimal CZK price, exact unambiguous variant and recognized availability. Conditional member/quantity offers, conflicting prices, aggregate prices and missing evidence are rejected. Alza additionally refuses missing/used/refurbished item condition; public/member ambiguity is rejected. The browser adapter requires the primary public display and its strictly defined agreement with structured metadata; it does not store a cheaper metadata amount. The domain pins SKU/currency after the first observation; later identity changes cannot replace history. An entered link grants only that entry&#8217;s source scope.</p>
