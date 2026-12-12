@@ -93,6 +93,37 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         </main>'''
         self.assertEqual(links(shop, empty, barcode), [])
 
+    def test_flamaro_catalog_stays_in_search_results_for_the_requested_query(self):
+        body = b'''<a class="item-link" href="/outside.html"></a>
+        <main><h1>V&#253;sledky vyhled&#225;v&#225;n&#237; "Weber Test"</h1><div id="items">
+          <a class="item-link" href="/synthetic-black.html"></a>
+          <a class="item-link" href="/synthetic-black.html?utm_source=duplicate"></a>
+          <a class="item-link" href="/synthetic-white.html?variant=other"></a>
+          <a class="item-link" href="https://other.example/product.html"></a>
+        </div></main>'''
+        self.assertEqual(links("www.flamaro.cz", body, "Weber Test"), ["https://www.flamaro.cz/synthetic-black.html"])
+        with self.assertRaises(ValueError):
+            links("www.flamaro.cz", body, "Another query")
+
+    async def test_flamaro_title_search_rechecks_exact_gtin_before_suggesting(self):
+        host = "www.flamaro.cz"
+        match = f"https://{host}/synthetic-black.html"
+        wrong = f"https://{host}/synthetic-white.html"
+        barcode = "0000000000017"
+        offer = {"name": "Synthetic", "price": "249.90", "availability": "in_stock"}
+        search = AsyncMock(side_effect=[[], [wrong, match]])
+        fetcher = AsyncMock(side_effect=[
+            {"status": "ok", "http_status": 200, "retry_after": 0, "gtin": "0000000000024", "offer": offer},
+            {"status": "ok", "http_status": 200, "retry_after": 0, "gtin": barcode, "offer": offer},
+        ])
+        server = PreviewServer("/tmp/not-used.sock", ingress_uid=1000, fetcher=fetcher)
+        server.search_catalog = search
+        found, suggestion = await server.find_in_shop(host, barcode, AsyncMock(return_value="Weber Test"))
+        self.assertTrue(found)
+        self.assertEqual(suggestion["url"], match)
+        self.assertEqual([call.args for call in search.await_args_list], [(host, barcode), (host, "Weber Test")])
+        self.assertEqual([call.args[0]["url"] for call in fetcher.await_args_list], [wrong, match])
+
     async def test_datart_search_retries_standard_barcode_padding_and_rechecks_the_variant(self):
         host = "www.datart.cz"
         url = f"https://{host}/synthetic-black.html"
@@ -135,7 +166,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
             "url": origin, "existing_shops": ["www.fabini.cz"], "sku": "SYNTHETIC"}}
         result = await server.respond(command)
         self.assertFalse(result["committed"])
-        self.assertEqual(result["data"], {"status": "ready", "checked_shops": 4, "total_shops": 5, "offers": [
+        self.assertEqual(result["data"], {"status": "ready", "checked_shops": 5, "total_shops": 6, "offers": [
             {"url": match, "name": "Syntetická pánev 24 cm", "price": "100.00", "availability": "in_stock"}]})
         self.assertNotIn("www.fabini.cz", [call.args[0]["shop"] for call in catalogs.await_args_list])
         self.assertEqual([call.args[0]["query"] for call in catalogs.await_args_list

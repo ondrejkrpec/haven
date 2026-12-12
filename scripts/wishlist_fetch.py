@@ -15,7 +15,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import unquote, urlencode, urljoin, urlsplit
 
 from scripts import wishlist_alza_history as alza_history
 from scripts.wishlist_collection import (
@@ -23,11 +23,13 @@ from scripts.wishlist_collection import (
 )
 from scripts.wishlist_discovery import product_link
 from scripts.wishlist_domain import source_host
-from scripts.wishlist_extract import MAX_BYTES, ExtractionError, extract, gtin_key, identity
+from scripts.wishlist_extract import MAX_BYTES, Document, ExtractionError, extract, gtin_key, identity, visible_nodes
 from scripts.wishlist_media import IMAGE_TYPES, MAX_IMAGE_BYTES, image_url, valid_image
 from scripts.wishlist_protocol import MAX_FRAME, decode
 
 TIMEOUT = 10
+WEBER = "www.weber.com"
+WEBER_MAX_BYTES = 1024 * 1024
 CURL_HOSTS = frozenset({"www.fabini.cz", "www.kulina.cz"})
 REQUIRED_EVIDENCE = {"momenti-microdata-v1": "microdata", "fabini-jsonld-v1": "jsonld",
                      "ifantazie-microdata-v1": "microdata", "alza-public-price-v1": "jsonld",
@@ -54,6 +56,9 @@ def offer_result(candidate, adapter, host, *, retry_after=0, preview=False, iden
     result = {"status": "ok", "reason": reason, "http_status": 200, "retry_after": retry_after, "offer": offer}
     picture = offer.pop("image_url", None) or candidate.get("image_url")
     gtin = offer.pop("gtin", None)
+    if identify and adapter == FLAMARO_ADAPTER and (article := offer.pop("weber_article", None)):
+        gtin, manufacturer_retry = fetch_weber_gtin(article)
+        result["retry_after"] = max(retry_after, manufacturer_retry)
     if picture:
         result["image_url"] = picture
     validate_result(result, shop=host)
@@ -89,12 +94,12 @@ def resolve(host):
     return addresses[0]
 
 
-def connection(host, *, max_bytes=MAX_BYTES):
+def connection(host, *, max_bytes=MAX_BYTES, timeout=TIMEOUT):
     family, kind, protocol, _, endpoint = resolve(host)
     if host in CURL_HOSTS:
         return CurlConnection(host, endpoint, max_bytes=max_bytes)
     raw = socket.socket(family, kind, protocol)
-    raw.settimeout(TIMEOUT)
+    raw.settimeout(timeout)
     try:
         # Connect the exact checked sockaddr. Never resolve the host a second time.
         raw.connect(endpoint)
@@ -102,7 +107,7 @@ def connection(host, *, max_bytes=MAX_BYTES):
             raise FetchError("destination_denied")
         context = ssl.create_default_context()
         secure = context.wrap_socket(raw, server_hostname=host)
-        client = http.client.HTTPSConnection(host, timeout=TIMEOUT, context=context)
+        client = http.client.HTTPSConnection(host, timeout=timeout, context=context)
         client.sock = secure
         return client
     except BaseException:
@@ -220,6 +225,72 @@ def retry_delay(value, now=None):
         return min(max(0, int((instant - (now or datetime.now(UTC))).total_seconds()) + 1), 31536000)
     except (ValueError, TypeError, OverflowError):
         return 0
+
+
+def weber_product_path(link, article):
+    url = urlsplit(urljoin(f"https://{WEBER}", link))
+    path = unquote(url.path, errors="strict")
+    if (url.scheme != "https" or url.netloc != WEBER or url.query or url.fragment
+            or not re.fullmatch(r"[A-Za-z0-9/%_-]+\.html", url.path)
+            or not re.fullmatch(rf"/CZ/cs/(?:[\w-]+/)*{article}\.html", path)):
+        raise ExtractionError("offer_unverified")
+    return url.path
+
+
+def weber_page_gtin(body, path, article):
+    page = Document()
+    page.feed(body.decode("utf-8-sig"))
+    page.close()
+    canonicals = [node.attrs.get("href") for node in page.nodes
+                  if node.tag == "link" and node.attrs.get("rel") == "canonical"]
+    details = [node for node in visible_nodes(page.root)
+               if node.tag == "div" and {"product-detail", "product-wrapper"} <= set((node.attrs.get("class") or "").split())]
+    if (len(canonicals) != 1 or not canonicals[0] or weber_product_path(canonicals[0], article) != path
+            or len(details) != 1 or details[0].attrs.get("data-pid") != article):
+        return None
+    upc = details[0].attrs.get("data-upc")
+    return upc if gtin_key(upc) else None
+
+
+def fetch_weber_gtin(article):
+    if not re.fullmatch(r"[1-9][0-9]{3,8}", article):
+        return None, 0
+    path = f"/CZ/cs/{article}.html"
+    try:
+        for hop in range(2):
+            client = connection(WEBER, timeout=3)
+            try:
+                client.request("GET", path, headers={"User-Agent": "HavenWishlistCollector/1.0", "Accept": "text/html",
+                                                     "Accept-Encoding": "identity", "Connection": "close"})
+                response = client.getresponse()
+                retry = retry_delay(response.getheader("Retry-After"))
+                if response.status == 429 or retry:
+                    return None, max(86400 if response.status == 429 else 0, retry)
+                if hop == 0 and response.status in (301, 302, 307, 308):
+                    location = response.getheader("Location")
+                    if not location or len(location) > 1024 or any(ord(char) <= 32 for char in location):
+                        break
+                    redirected = weber_product_path(location, article)
+                    if redirected == path:
+                        break
+                    path = redirected
+                    continue
+                if (response.status != 200
+                        or response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() != "text/html"
+                        or response.getheader("Content-Encoding", "identity").lower() != "identity"):
+                    break
+                lengths = [value for key, value in response.getheaders() if key.lower() == "content-length"]
+                if lengths and (len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,7}", lengths[0])
+                                or int(lengths[0]) > WEBER_MAX_BYTES):
+                    break
+                body = response.read(WEBER_MAX_BYTES + 1)
+                if len(body) <= WEBER_MAX_BYTES and (not lengths or len(body) == int(lengths[0])):
+                    return weber_page_gtin(body, path, article), 0
+            finally:
+                client.close()
+    except (OSError, ValueError, RecursionError, http.client.HTTPException):
+        pass
+    return None, 0
 
 
 def fetch_alza_history(url):

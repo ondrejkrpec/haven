@@ -451,7 +451,7 @@ def flamaro_image(document, detail, source_url, title):
     return images[0] if len(images) == 1 else None
 
 
-def flamaro_offer(products, document, requested, source_url, required_condition):
+def flamaro_offer(products, document, requested, source_url, required_condition, *, identify):
     records = [product for product, evidence in products if evidence == "jsonld"]
     details = [node for node in visible_nodes(document.root)
                if node.tag == "section" and "js-product-detail" in (node.attrs.get("class") or "").split()]
@@ -487,13 +487,18 @@ def flamaro_offer(products, document, requested, source_url, required_condition)
     # This template omits Offer.url. The canonical and Open Graph URLs and visible SKU bind its single offer.
     scoped = {**product, "url": source_url, "sku": sku, "offers": {**structured, "availability": availability}}
     offer, _, _ = exact_offer([(scoped, "jsonld")], requested, required_condition,
-                              allow_unpriced=availability == "OutOfStock")
+                              identify=identify, allow_unpriced=availability == "OutOfStock")
     if availability != "OutOfStock":
         prices = [node.text() for box in order if "prices" in (box.attrs.get("class") or "").split()
                   for node in box.children if isinstance(node, Node) and node.tag == "strong"
                   and next(visible_nodes(node), None) is not None]
         if len(prices) != 1 or offer["currency"] != "CZK" or offer["price"] != displayed_czk(prices[0]):
             raise ExtractionError("offer_unverified")
+    if (identify and "gtin" not in offer and not any(values(record, field) for record in (product, structured)
+                                                     for field in GTIN_FIELDS)
+            and product.get("brand") == product.get("manufacturer") == "Weber"
+            and product.get("model") == sku and re.fullmatch(r"[1-9][0-9]{3,8}", sku)):
+        offer["weber_article"] = sku
     return offer, flamaro_image(document, detail, source_url, title)
 
 
@@ -552,7 +557,8 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
                     offers[0]["availability"] = stock
                 products.append((product, "microdata"))
             if not kulina and node.tag == "script" and node.attrs.get("type", "").lower() == "application/ld+json":
-                value = json.loads(node.text(), parse_float=Decimal, parse_constant=invalid_constant)
+                # Flamaro can include raw newlines in user reviews within the Product record.
+                value = json.loads(node.text(), parse_float=Decimal, parse_constant=invalid_constant, strict=not flamaro)
                 products.extend((p, "jsonld") for p in json_products(value))
         if not products:
             raise ExtractionError("product_data_missing")
@@ -562,7 +568,7 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
         if requested[0] == "cz.roborock.com":
             products, variant_url = roborock_variants(products, requested)
         if flamaro:
-            offer, image = flamaro_offer(products, document, requested, source_url, required_condition)
+            offer, image = flamaro_offer(products, document, requested, source_url, required_condition, identify=identify)
             evidence = ["jsonld"]
         else:
             offer, evidence, image = exact_offer(products, identity(variant_url) if variant_url else requested,

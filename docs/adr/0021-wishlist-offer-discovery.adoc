@@ -8,6 +8,8 @@ An owner request identifies one active entry. The existing domain socket resolve
 
 The worker reads only the named shops' search endpoints, using the existing checked HTTPS transport. Each catalog search yields at most three leads. An exact product page must freshly verify a valid, matching GTIN on both ends. The saved SKU, when present, must still match the original offer. Conflicting codes and inherited codes from ambiguous variants cannot establish a match.
 
+Flamaro can bind a Weber product to the manufacturer's Czech article detail using the product's verified brand and article code. Haven can use the UPC only when the canonical manufacturer detail and primary product identifier still identify that article. The other offer must independently verify a matching GTIN.
+
 When a catalog returns no links for the GTIN, the existing isolated language service may propose one query from the public product title. That service has no tools and the worker limits the query to words present in the title. Shop restrictions, variant identity, price and availability are determined independently of the model.
 
 The manual search runs on request. The worker allows one search at a time, honors the affected shops' retry windows and counts the catalogs it could check so the web page can flag incomplete results.
