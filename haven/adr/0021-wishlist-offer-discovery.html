@@ -289,6 +289,9 @@
 <p>The worker reads only the named shops' search endpoints, using the existing checked HTTPS transport. Each catalog search yields at most three leads. An exact product page must freshly verify a valid, matching GTIN on both ends. The saved SKU, when present, must still match the original offer. Conflicting codes and inherited codes from ambiguous variants cannot establish a match.</p>
 </div>
 <div class="paragraph">
+<p>Flamaro can bind a Weber product to the manufacturer&#8217;s Czech article detail using the product&#8217;s verified brand and article code. Haven can use the UPC only when the canonical manufacturer detail and primary product identifier still identify that article. The other offer must independently verify a matching GTIN.</p>
+</div>
+<div class="paragraph">
 <p>When a catalog returns no links for the GTIN, the existing isolated language service may propose one query from the public product title. That service has no tools and the worker limits the query to words present in the title. Shop restrictions, variant identity, price and availability are determined independently of the model.</p>
 </div>
 <div class="paragraph">
