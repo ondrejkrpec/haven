@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
-from scripts.wishlist_media import DATART, POTTEN, image_url, product_image
+from scripts.wishlist_media import DATART, FLAMARO, POTTEN, image_url, product_image
 
 MAX_BYTES = 4 * 1024 * 1024
 VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
@@ -18,8 +18,10 @@ AVAILABILITY = {
     "Discontinued": "discontinued",
 }
 POTTEN_PRODUCT_PATH = re.compile(r"/p/[a-z0-9][a-z0-9-]*")
-DATART_PRODUCT_PATH = re.compile(r"/[a-z0-9][a-z0-9-]*\.html")
+HTML_PRODUCT_PATH = re.compile(r"/[a-z0-9][a-z0-9-]*\.html")
 DATART_STOCK_LABELS = {"state-inStock": "in_stock", "state-atSupplier": "backorder", "state-onlyPickup": "limited"}
+FLAMARO_STOCK_LABELS = {"skladem": "InStock", "na dotaz": "OutOfStock", "nedostupné": "OutOfStock",
+                        "vyprodáno": "OutOfStock"}
 GTIN_FIELDS = ("gtin", "gtin8", "gtin12", "gtin13", "gtin14")
 
 
@@ -425,6 +427,76 @@ def datart_offer(document, requested, *, identify):
     return offer, None
 
 
+def flamaro_image(document, detail, source_url, title):
+    preview_images = {node.attrs.get("content") for node in document.nodes
+                      if node.tag == "meta" and node.attrs.get("property") == "og:image"}
+    images = []
+    for node in detail:
+        if (node.tag != "a" or node.attrs.get("data-fancybox") != "gallery[]"
+                or node.attrs.get("data-caption") != title):
+            continue
+        for image in visible_nodes(node):
+            if image.tag != "img":
+                continue
+            try:
+                gallery_url = urljoin(source_url, node.attrs.get("href") or "")
+                approved = image_url(FLAMARO, urljoin(source_url, image.attrs.get("src") or ""))
+            except ValueError:
+                continue
+            if approved:
+                # The primary gallery links to the larger copy of the exact image in Open Graph.
+                full = approved.replace("/files/products_images/large/", "/files/products_images/xlarge/", 1)
+                if full in preview_images and gallery_url == full:
+                    images.append(approved)
+    return images[0] if len(images) == 1 else None
+
+
+def flamaro_offer(products, document, requested, source_url, required_condition):
+    records = [product for product, evidence in products if evidence == "jsonld"]
+    details = [node for node in visible_nodes(document.root)
+               if node.tag == "section" and "js-product-detail" in (node.attrs.get("class") or "").split()]
+    page_urls = {identity(node.attrs.get("content")) for node in document.nodes
+                 if node.tag == "meta" and node.attrs.get("property") == "og:url"}
+    if len(records) != 1 or len(details) != 1 or page_urls != {requested}:
+        raise ExtractionError("offer_unverified")
+    product = records[0]
+    detail = list(visible_nodes(details[0]))
+    sku = one(product, "productID")
+    title = one(product, "name")
+    headings = [" ".join(node.text().split()) for node in detail if node.tag == "h1"]
+    codes = [" ".join(node.text().split()) for node in detail if "code" in (node.attrs.get("class") or "").split()]
+    orders = [node for node in detail if node.tag == "form" and "order" in (node.attrs.get("class") or "").split()]
+    offers = values(product, "offers")
+    if (headings != [" ".join(title.split())] or codes != ["Kód: " + sku] or len(orders) != 1
+            or len(offers) != 1 or not isinstance(offers[0], dict) or "Offer" not in types(offers[0])):
+        raise ExtractionError("offer_unverified")
+    structured = offers[0]
+    for record in (product, structured):
+        stated_url = one(record, "url", required=False)
+        if (stated_url is not None and identity(stated_url) != requested
+                or one(record, "sku", required=False) not in (None, sku)):
+            raise ExtractionError("offer_unverified")
+    order = list(visible_nodes(orders[0]))
+    labels = [" ".join(node.text().casefold().split()) for node in order
+              if node.tag == "strong" and "availability" in (node.attrs.get("class") or "").split()]
+    availability = FLAMARO_STOCK_LABELS.get(labels[0]) if len(labels) == 1 else None
+    stated_stock = one(structured, "availability", required=False)
+    if availability is None or (stated_stock is not None
+                                and AVAILABILITY.get(type_name(stated_stock)) != AVAILABILITY[availability]):
+        raise ExtractionError("offer_unverified")
+    # This template omits Offer.url. The canonical and Open Graph URLs and visible SKU bind its single offer.
+    scoped = {**product, "url": source_url, "sku": sku, "offers": {**structured, "availability": availability}}
+    offer, _, _ = exact_offer([(scoped, "jsonld")], requested, required_condition,
+                              allow_unpriced=availability == "OutOfStock")
+    if availability != "OutOfStock":
+        prices = [node.text() for box in order if "prices" in (box.attrs.get("class") or "").split()
+                  for node in box.children if isinstance(node, Node) and node.tag == "strong"
+                  and next(visible_nodes(node), None) is not None]
+        if len(prices) != 1 or offer["currency"] != "CZK" or offer["price"] != displayed_czk(prices[0]):
+            raise ExtractionError("offer_unverified")
+    return offer, flamaro_image(document, detail, source_url, title)
+
+
 def extract(html, source_url, *, http_status=200, required_condition=None, resolve_fabini_variant=False, identify=False):
     """Return a candidate; a shop can additionally require an explicit item condition."""
     output = {"schema_version": 1, "http_status": http_status, "model_calls": 0}
@@ -442,6 +514,7 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
         document.close()
         potten = requested[0] == POTTEN
         kulina = requested[0] == "www.kulina.cz"
+        flamaro = requested[0] == FLAMARO
         if potten and (not POTTEN_PRODUCT_PATH.fullmatch(requested[1]) or requested[2]):
             raise ExtractionError("potten_variant_unverified")
         canonical = [identity(urljoin(source_url, n.attrs.get("href", "")) if potten else n.attrs.get("href"))
@@ -449,9 +522,10 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
                      if n.tag == "link" and n.attrs.get("rel") == "canonical"]
         if any(url[:2] != requested[:2] for url in canonical):
             raise ExtractionError("canonical_mismatch")
+        if requested[0] in (DATART, FLAMARO) and (
+                not HTML_PRODUCT_PATH.fullmatch(requested[1]) or requested[2] or set(canonical) != {requested}):
+            raise ExtractionError("offer_unverified")
         if requested[0] == DATART:
-            if not DATART_PRODUCT_PATH.fullmatch(requested[1]) or requested[2] or set(canonical) != {requested}:
-                raise ExtractionError("offer_unverified")
             offer, image = datart_offer(document, requested, identify=identify)
             result = {**output, "status": "extracted", "reason": "structured_offer_candidate",
                       "evidence": ["jsonld"], "offer": offer}
@@ -487,8 +561,12 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
             products = potten_product(products, document, requested)
         if requested[0] == "cz.roborock.com":
             products, variant_url = roborock_variants(products, requested)
-        offer, evidence, image = exact_offer(products, identity(variant_url) if variant_url else requested,
-                                             required_condition, identify=identify)
+        if flamaro:
+            offer, image = flamaro_offer(products, document, requested, source_url, required_condition)
+            evidence = ["jsonld"]
+        else:
+            offer, evidence, image = exact_offer(products, identity(variant_url) if variant_url else requested,
+                                                 required_condition, identify=identify)
         if offer is None and resolve_fabini_variant and requested in canonical:
             variant_url = single_fabini_variant(products, requested)
             if variant_url:

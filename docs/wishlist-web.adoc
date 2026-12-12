@@ -221,6 +221,8 @@ For Potten & Pannen, paste the direct Czech `/p/…` link for the selected size 
 
 For Datart, paste the direct Czech `.html` link for your variant. The preview verifies the public price and can display the variant's product photo. Offers available only in physical stores are shown as limited availability.
 
+For Flamaro, paste the direct Czech `.html` link for the selected variant. The preview verifies its public price and stock and can display the main product photo. Products marked _na dotaz_ are shown as unavailable.
+
 == Find offers in other shops
 
 On an active item's detail page, use *Najít další nabídky*. Haven looks for the same product in the Momenti, iFantazie, Fabini, Czech Roborock, Kulina, Potten & Pannen and Datart catalogs, skipping shops already attached to the item. The original offer must come from one of those shops and expose a valid EAN for the exact saved variant. If searching by EAN yields no links in a store that supports title searches, Terra can suggest a shorter query from the public product title.
