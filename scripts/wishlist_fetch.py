@@ -494,7 +494,7 @@ def fetch_product_page(url, adapter, *, preview=False, identify=False):
                 elif parse_vilgain is not None:
                     candidate = parse_vilgain(html, url)
                 else:
-                    candidate = extract(html, url, resolve_fabini_variant=preview and adapter == "fabini-jsonld-v1",
+                    candidate = extract(html, url, resolve_fabini_variant=adapter == "fabini-jsonld-v1",
                                         identify=identify)
                 return offer_result(candidate, adapter, host, retry_after=retry, preview=preview, identify=identify)
             finally:
