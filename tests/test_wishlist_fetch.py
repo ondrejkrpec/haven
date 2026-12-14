@@ -347,7 +347,7 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(headers["Accept-Encoding"], "identity")
             clients[0].close.assert_called_once()
 
-    def test_fabini_preview_resolves_the_single_variant_and_collection_stays_exact(self):
+    def test_fabini_collection_resolves_the_same_single_variant_as_preview(self):
         base = URL.split("?")[0]
         variant = base + "?variant=123456"
         record = product(url=variant) | {"url": base}
@@ -357,15 +357,22 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["variant_url"], variant)
         self.assertEqual(result["offer"]["price"], "249.90")
-        for requested in (base, base + "?variant=654321"):
-            with self.subTest(requested=requested), self.responses((200, {"Content-Type": "text/html"}, html)):
-                self.assertEqual(fetch.fetch(requested, ADAPTER, preview=requested != base)["reason"], "offer_unverified")
+        with self.responses((429, {"Retry-After": "60"}, b"")):
+            blocked = fetch.fetch(base, ADAPTER, preview=True)
+        self.assertEqual((blocked["reason"], blocked["retry_after"]), ("source_http_429", 60))
+        with self.responses((200, {"Content-Type": "text/html"}, html)):
+            collected = fetch.fetch(base, ADAPTER)
+        self.assertEqual(collected["status"], "ok")
+        self.assertEqual(collected["offer"], result["offer"])
+        self.assertNotIn("variant_url", collected)
+        with self.responses((200, {"Content-Type": "text/html"}, html)):
+            self.assertEqual(fetch.fetch(base + "?variant=654321", ADAPTER)["reason"], "offer_unverified")
         with self.responses((200, {"Content-Type": "text/html"}, html)):
             exact = fetch.fetch(variant, ADAPTER)
         self.assertEqual(exact["status"], "ok")
         self.assertNotIn("variant_url", exact)
 
-    def test_fabini_preview_requires_an_unambiguous_variant_linked_to_the_canonical_product(self):
+    def test_fabini_requires_an_unambiguous_variant_linked_to_the_canonical_product(self):
         base = URL.split("?")[0]
         variant = base + "?variant=123456"
         canonical = f'<link rel="canonical" href="{base}">'
@@ -374,8 +381,10 @@ class FetchTests(unittest.TestCase):
         for html in (page(main), canonical + page(product(url=variant)), canonical + page([main, other]),
                      canonical + page(product(url=variant + "&size=synthetic") | {"url": base}),
                      canonical + page(product(url=variant.replace("/synthetic?", "/different?")) | {"url": base})):
-            with self.subTest(html=html), self.responses((200, {"Content-Type": "text/html"}, html.encode())):
-                self.assertEqual(fetch.fetch(base, ADAPTER, preview=True)["reason"], "offer_unverified")
+            for preview in (False, True):
+                with self.subTest(html=html, preview=preview), self.responses(
+                        (200, {"Content-Type": "text/html"}, html.encode())):
+                    self.assertEqual(fetch.fetch(base, ADAPTER, preview=preview)["reason"], "offer_unverified")
 
     def test_redirect_rechecks_identity_and_refuses_other_hosts_private_ips_and_variants(self):
         for target in ("http://www.fabini.cz/products/synthetic?variant=two", "https://127.0.0.1/",

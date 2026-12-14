@@ -1231,7 +1231,8 @@ function schedulePreview(input, delay = 450) {
       } else if (result.status === 'unsupported') {
         showPreview('unsupported', alternative ? 'Ceny z tohoto obchodu Haven zatím neumí sledovat.' : 'Tento obchod nemá náhled.');
       } else if (result.status === 'retry_later') {
-        showPreview('retry_later', 'Obchod požádal o odklad náhledu.');
+        showPreview('retry_later', alternative ? 'Obchod požádal o odklad náhledu.' :
+          'Obchod dočasně omezuje náhledy. Odkaz můžeš uložit a cenu Haven zkusí ověřit při sběru.');
       } else {
         showPreview('unavailable', 'Náhled se nepodařilo načíst.');
       }
