@@ -77,16 +77,22 @@ class ObservabilityTests(Fixture, unittest.TestCase):
             application.handle(event('https://www.alza.cz/PRIVATE_PRODUCT.htm', '1'))
             job = self.scan(domain)
             Collection(domain).handle({'protocol_version': 1, 'operation': 'collection.complete', 'job': job['job'],
-                                      'result': {'status': 'blocked', 'reason': 'source_http_403', 'http_status': 403, 'retry_after': 0}})
+                                      'result': {'status': 'blocked', 'reason': 'source_http_403', 'http_status': 403, 'retry_after': 86400}})
             compact(domain)
             snapshot = metrics.collect(path, deferred_hosts=['www.alza.cz'], now=self.now)
             self.assertEqual(metrics.health(snapshot, self.now), [])
             self.assertTrue(snapshot['sources'][0]['deferred'])
             self.assertNotIn('PRIVATE_', json.dumps(snapshot))
             application.handle(event('https://www.fabini.cz/products/PRIVATE_SECOND', '2'))
-            job = self.scan(domain)
-            Collection(domain).handle({'protocol_version': 1, 'operation': 'collection.complete', 'job': job['job'],
-                                      'result': {'status': 'blocked', 'reason': 'source_http_429', 'http_status': 429, 'retry_after': 0}})
+            for attempt in range(4):
+                if attempt:
+                    self.now += timedelta(minutes=15)
+                job = self.scan(domain)
+                Collection(domain).handle({'protocol_version': 1, 'operation': 'collection.complete', 'job': job['job'],
+                                          'result': {'status': 'blocked', 'reason': 'source_http_429', 'http_status': 429, 'retry_after': 0}})
+                if attempt < 3:
+                    self.assertEqual(metrics.health(metrics.collect(path, deferred_hosts=['www.alza.cz'], now=self.now),
+                                                    self.now), [])
             snapshot = metrics.collect(path, deferred_hosts=['www.alza.cz'], now=self.now)
             self.assertIn('source_failed', metrics.health(snapshot, self.now))
             # A server's future retry gate is not overdue work.

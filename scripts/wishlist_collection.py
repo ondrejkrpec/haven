@@ -15,6 +15,10 @@ from scripts.wishlist_extract import AVAILABILITY, amount, gtin_key
 from scripts.wishlist_media import DATART, FLAMARO, POTTEN, image_url
 
 DAY = 86400
+RETRY_LIMIT = 3
+DEFAULT_RETRY_DELAY = 15 * 60
+MANUAL_PREFIX = "collection_manual:"
+RETRY_PREFIX = "collection_retry:"
 LEASE = 120
 VILGAIN_ADAPTER = "vilgain-jsonld-v1"
 KULINA_ADAPTER = "kulina-heureka-feed-v1"
@@ -119,14 +123,46 @@ class Collection:
     def expire(db, row, now):
         db.execute("UPDATE collection_jobs SET status='expired', completed_at=? WHERE job_id=?",
                    (stamp(now), row["job_id"]))
-        db.execute("""UPDATE offers SET collection_status='failed', collection_reason='lease_expired',
-            last_attempt_at=?, last_http_status=NULL, next_collection_at=?
-            WHERE offer_id=? AND collection_generation=?""",
-                   (row["started_at"], stamp(now + timedelta(hours=1)), row["offer_id"], row["generation"]))
+        manual = bool(db.execute("DELETE FROM metadata WHERE key='collection_manual_job' AND value=?",
+                                 (row["job_id"],)).rowcount)
+        offer = db.execute("SELECT * FROM offers WHERE offer_id=? AND collection_generation=?",
+                           (row["offer_id"], row["generation"])).fetchone()
+        if offer is not None:
+            result = {"status": "failed", "retry_after": 3600}
+            status, next_at = Collection.schedule(db, offer, result, now, manual=manual)
+            db.execute("""UPDATE offers SET collection_status=?, collection_reason='lease_expired',
+                last_attempt_at=?, last_http_status=NULL, next_collection_at=? WHERE offer_id=?""",
+                (status, row["started_at"], next_at, row["offer_id"]))
+
+    def adopt_existing_backoffs(self, db, now):
+        applied = db.execute("INSERT OR IGNORE INTO metadata VALUES ('collection_retry_policy_v2', '1')")
+        if not applied.rowcount:
+            return
+        current = stamp(now)
+        rows = db.execute("""SELECT o.*, j.result FROM offers o
+            JOIN collection_jobs j ON j.offer_id=o.offer_id AND j.completed_at=o.last_attempt_at
+            WHERE o.owner_id=? AND o.collection_status='blocked' AND o.last_http_status=429
+            AND o.next_collection_at>?
+            AND j.status='completed' AND j.result IS NOT NULL""", (self.domain.owner_id, current)).fetchall()
+        for offer in rows:
+            attempted = instant(offer["last_attempt_at"])
+            legacy_at = stamp(attempted + timedelta(days=1))
+            result = json.loads(offer["result"])
+            delay = result.get("retry_after", 0) or DEFAULT_RETRY_DELAY
+            if (offer["next_collection_at"] != legacy_at or delay >= DAY
+                    or result.get("http_status") != 429):
+                continue
+            eligible = stamp(attempted + timedelta(seconds=delay))
+            status, _ = self.schedule(db, offer, result, attempted)
+            db.execute("UPDATE offers SET collection_status=?, next_collection_at=? WHERE offer_id=?",
+                       (status, eligible, offer["offer_id"]))
+            db.execute("UPDATE collection_hosts SET retry_at=? WHERE shop_host=? AND retry_at=?",
+                       (eligible, offer["shop_host"], legacy_at))
 
     def claim(self, db, claim_id):
         now = self.domain.clock()
         current = stamp(now)
+        self.adopt_existing_backoffs(db, now)
         # The authenticated scan is recorded even when there is no due offer.
         db.execute("INSERT OR REPLACE INTO metadata VALUES ('collection_last_scan', ?)", (current,))
         # Expired work cannot overwrite a later run. Retry a crashed process after an hour.
@@ -156,13 +192,16 @@ class Collection:
                 SELECT entry_id, version, 'pause_expired', ? FROM entries WHERE entry_id=?""",
                        (current, row["entry_id"]))
         enabled = "AND o.disabled_at IS NULL" if self.domain.store.multiple_offers else ""
-        row = db.execute(f"""SELECT o.*, e.version AS entry_version FROM offers o JOIN entries e
-            ON e.entry_id=o.entry_id AND e.owner_id=o.owner_id
-            WHERE e.owner_id=? AND e.state='active' AND e.removed_at IS NULL AND o.next_collection_at<=?
+        row = db.execute(f"""SELECT o.*, e.version AS entry_version, m.key AS manual_key
+            FROM offers o JOIN entries e ON e.entry_id=o.entry_id AND e.owner_id=o.owner_id
+            LEFT JOIN metadata m ON m.key=? || o.offer_id AND m.value=CAST(o.collection_generation AS TEXT)
+            WHERE e.owner_id=? AND e.state='active' AND e.removed_at IS NULL
             {enabled}
-            AND NOT EXISTS (SELECT 1 FROM collection_hosts h WHERE h.shop_host=o.shop_host AND h.retry_at>?)
-            AND NOT EXISTS (SELECT 1 FROM collection_jobs j WHERE j.offer_id=o.offer_id AND j.status='running')
-            ORDER BY o.next_collection_at, e.sequence LIMIT 1""", (self.domain.owner_id, current, current)).fetchone()
+            AND (m.key IS NOT NULL OR (o.next_collection_at<=? AND NOT EXISTS (
+                SELECT 1 FROM collection_hosts h WHERE h.shop_host=o.shop_host AND h.retry_at>?
+            )))
+            ORDER BY m.key IS NULL, o.next_collection_at, e.sequence LIMIT 1""",
+            (MANUAL_PREFIX, self.domain.owner_id, current, current)).fetchone()
         if row is None:
             return {"protocol_version": 1, "code": "idle"}
         job = {"job_id": uuid4().hex, "attempt_id": uuid4().hex, "offer_id": row["offer_id"],
@@ -174,6 +213,9 @@ class Collection:
              started_at, expires_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running')""",
                    (job["job_id"], claim_id, job["attempt_id"], job["offer_id"], job["generation"],
                     job["entry_version"], job["url_sha256"], job["adapter"], current, expires_at))
+        if row["manual_key"]:
+            db.execute("DELETE FROM metadata WHERE key=?", (row["manual_key"],))
+            db.execute("INSERT OR REPLACE INTO metadata VALUES ('collection_manual_job', ?)", (job["job_id"],))
         return {"protocol_version": 1, "code": "ok", "job": job, "url": row["url"], "expires_at": expires_at}
 
     def complete(self, db, job, result):
@@ -204,6 +246,7 @@ class Collection:
             if row["status"] == "running":
                 db.execute("UPDATE collection_jobs SET status='discarded', completed_at=? WHERE job_id=?",
                            (current, row["job_id"]))
+                db.execute("DELETE FROM metadata WHERE key='collection_manual_job' AND value=?", (row["job_id"],))
             return {"protocol_version": 1, "code": "stale"}
         validate_result(result, shop=offer["shop_host"])
         if result["status"] == "ok":
@@ -249,16 +292,39 @@ class Collection:
         # Keep the submitted digest even if domain validation downgraded the observation.
         db.execute("""UPDATE collection_jobs SET status='completed', completed_at=?, result_sha256=?, result=?
             WHERE job_id=?""", (current, fingerprint, canonical(result), row["job_id"]))
+        manual = bool(db.execute("DELETE FROM metadata WHERE key='collection_manual_job' AND value=?",
+                                 (row["job_id"],)).rowcount)
+        status, next_at = self.schedule(db, offer, result, now, manual=manual)
         db.execute("""UPDATE offers SET collection_status=?, collection_reason=?, last_http_status=?,
             last_attempt_at=?, next_collection_at=? WHERE offer_id=?""",
-                   (result["status"], result["reason"], result["http_status"], current,
-                    stamp(now + timedelta(seconds=max(DAY, result["retry_after"]))), row["offer_id"]))
+                   (status, result["reason"], result["http_status"], current, next_at, row["offer_id"]))
         if result["status"] == "ok" and self.domain.web_enabled and self.domain.store.price_watch:
             price_watch.observe(db, offer, result["offer"], now)
             if self.domain.store.restock_watch:
                 price_watch.observe_restock(db, offer, result["offer"], now)
         if result["http_status"] == 429 or result["retry_after"]:
-            retry_at = stamp(now + timedelta(seconds=max(DAY, result["retry_after"])))
+            retry_at = stamp(now + timedelta(seconds=result["retry_after"] or DEFAULT_RETRY_DELAY))
             db.execute("""INSERT INTO collection_hosts VALUES (?, ?) ON CONFLICT(shop_host)
                 DO UPDATE SET retry_at=MAX(retry_at, excluded.retry_at)""", (offer["shop_host"], retry_at))
         return {"protocol_version": 1, "code": "ok"}
+
+    @staticmethod
+    def schedule(db, offer, result, now, *, manual=False):
+        status = result["status"]
+        key = RETRY_PREFIX + offer["offer_id"]
+        generation = offer["collection_generation"]
+        saved = db.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()
+        series = json.loads(saved[0]) if saved else {}
+        attempts = series.get("retries", 0) if series.get("generation") == generation else 0
+        if manual:
+            if status in ("blocked", "failed"):
+                return offer["collection_status"], offer["next_collection_at"]
+            if not attempts:
+                return status, offer["next_collection_at"]
+        if status in ("blocked", "failed"):
+            if attempts < RETRY_LIMIT:
+                db.execute("INSERT OR REPLACE INTO metadata VALUES (?, ?)", (
+                    key, canonical({"generation": generation, "retries": attempts + 1})))
+                return "pending", stamp(now + timedelta(seconds=result["retry_after"] or DEFAULT_RETRY_DELAY))
+        db.execute("DELETE FROM metadata WHERE key=?", (key,))
+        return status, stamp(now + timedelta(days=1))

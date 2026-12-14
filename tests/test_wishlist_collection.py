@@ -114,7 +114,7 @@ class CollectionTests(unittest.TestCase):
         wrong['offer']['sku'] = 'OTHER'
         self.assertEqual(self.finish(self.claim(), wrong)['code'], 'ok')
         current = self.domain._entry(self.domain.store.db, entry['entry_id'])
-        self.assertEqual(current['collection_status'], 'failed')
+        self.assertEqual(current['collection_status'], 'pending')
         self.assertEqual(current['latest_observation']['price'], '249.90')
 
     def test_stock_identity_and_timestamp_survive_payload_retention_without_a_price(self):
@@ -170,12 +170,64 @@ class CollectionTests(unittest.TestCase):
         item = self.domain._entry(self.domain.store.db, entry["entry_id"])
         self.assertEqual(item["latest_observation"]["observed_at"], observed)
         self.assertEqual(item["last_observed_at"], observed)
-        self.assertEqual(item["collection_status"], "blocked")
+        self.assertEqual(item["collection_status"], "pending")
         self.assertEqual(item["last_http_status"], 429)
         self.now += timedelta(days=2)
         self.assertEqual(self.claim()["code"], "idle")
         self.now += timedelta(days=1)
         self.assertEqual(self.claim()["code"], "ok")
+
+    def test_three_automatic_retries_follow_retry_after_and_preserve_last_price(self):
+        entry = self.supported()
+        self.finish(self.claim())
+        db = self.domain.store.db
+        observed = self.domain._entry(db, entry["entry_id"])["latest_observation"]
+        self.now += timedelta(days=1)
+        blocked = failure("source_http_429", status="blocked", http_status=429, retry_after=60)
+        for retry in range(3):
+            self.finish(self.claim(), blocked)
+            row = self.domain._entry(db, entry["entry_id"])
+            self.assertEqual(row["collection_status"], "pending")
+            self.assertEqual(row["next_collection_at"], stamp(self.now + timedelta(seconds=60)))
+            if retry == 0:
+                self.domain.close()
+                self.domain = Wishlist(self.path, bot_id=self.domain.bot_id, owner_id=self.domain.owner_id,
+                                       clock=lambda: self.now)
+                self.collection = Collection(self.domain)
+                db = self.domain.store.db
+            self.now += timedelta(seconds=59)
+            self.assertEqual(self.claim()["code"], "idle")
+            self.now += timedelta(seconds=1)
+        self.finish(self.claim(), blocked)
+        row = self.domain._entry(db, entry["entry_id"])
+        self.assertEqual(row["collection_status"], "blocked")
+        self.assertEqual(row["latest_observation"], observed)
+        self.assertEqual(row["next_collection_at"], stamp(self.now + timedelta(days=1)))
+        self.now += timedelta(days=1)
+        self.finish(self.claim(), blocked)
+        self.assertEqual(self.domain._entry(db, entry["entry_id"])["collection_status"], "pending")
+
+    def test_existing_short_rate_limit_no_longer_waits_a_full_day(self):
+        entry = self.supported()
+        admission = self.claim()
+        blocked = failure("source_http_429", status="blocked", http_status=429, retry_after=60)
+        self.finish(admission, blocked)
+        db = self.domain.store.db
+        legacy_at = stamp(self.now + timedelta(days=1))
+        db.execute("UPDATE offers SET collection_status='blocked', next_collection_at=? WHERE offer_id=?",
+                   (legacy_at, entry["offer_id"]))
+        db.execute("UPDATE collection_hosts SET retry_at=?", (legacy_at,))
+        db.execute("DELETE FROM metadata WHERE key='collection_retry_policy_v2' OR key LIKE 'collection_retry:%'")
+        self.now += timedelta(seconds=59)
+        self.assertEqual(self.claim()["code"], "idle")
+        row = self.domain._entry(db, entry["entry_id"])
+        self.assertEqual(row["collection_status"], "pending")
+        self.assertEqual(row["next_collection_at"], stamp(self.now + timedelta(seconds=1)))
+        self.now += timedelta(seconds=1)
+        retry = self.claim()
+        self.assertEqual(retry["job"]["offer_id"], entry["offer_id"])
+        self.finish(retry, blocked)
+        self.assertEqual(self.claim()["code"], "idle")
 
     def test_stale_result_cannot_reactivate_changed_purchased_paused_or_removed_entry(self):
         for operation, extra in (("wishlist.record_purchase", {}),
@@ -268,7 +320,7 @@ class CollectionTests(unittest.TestCase):
                 self.now += timedelta(days=1)
                 self.assertEqual(self.finish(self.claim(), failure("source_http_403", status="blocked", http_status=403))["code"], "ok")
                 current = self.domain._entry(self.domain.store.db, entry["entry_id"])
-                self.assertEqual(current["collection_status"], "blocked")
+                self.assertEqual(current["collection_status"], "pending")
                 self.assertEqual(current["latest_observation"]["price"], "249.90")
                 # Keep this completed entry out of the next iteration's due work.
                 self.change("wishlist.remove", entry)
@@ -294,7 +346,7 @@ class CollectionTests(unittest.TestCase):
         changed = SUCCESS | {"offer": SUCCESS["offer"] | {"sku": "OTHER", "price": "1.00"}}
         self.assertEqual(self.finish(self.claim(), changed)["code"], "ok")
         current = self.domain._entry(self.domain.store.db, entry["entry_id"])
-        self.assertEqual(current["collection_status"], "failed")
+        self.assertEqual(current["collection_status"], "pending")
         self.assertEqual(current["latest_observation"], first)
 
     def test_observation_and_job_completion_rollback_together(self):
@@ -453,7 +505,7 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
                     if blocked:
                         self.assertEqual(observations[-1][0], stamp(start + timedelta(days=1)))
                         self.assertEqual(domain.store.db.execute(
-                            "SELECT collection_status FROM offers").fetchone()[0], "blocked")
+                            "SELECT collection_status FROM offers").fetchone()[0], "pending")
                         restored_path = root / "restored.sqlite3"
                         with closing(sqlite3.connect(restored_path)) as target:
                             domain.store.db.backup(target)

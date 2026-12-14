@@ -336,14 +336,16 @@
             group: root
             mode: '0644'
           loop: [haven-wishlist.service, haven-wishlist-web.socket, haven-wishlist-web.service,
-                 haven-wishlist-collector.path, haven-wishlist-preview.service, haven-wishlist-language.service,
+                 haven-wishlist-collector.path, haven-wishlist-collector.timer,
+                 haven-wishlist-preview.service, haven-wishlist-language.service,
                  haven-wishlist-notify.service]
 
         - name: Verify installed units before loading them
           ansible.builtin.command:
             argv: [systemd-analyze, verify, /etc/systemd/system/haven-wishlist.service,
                    /etc/systemd/system/haven-wishlist-web.socket, /etc/systemd/system/haven-wishlist-web.service,
-                   /etc/systemd/system/haven-wishlist-collector.path, /etc/systemd/system/haven-wishlist-preview.service,
+                   /etc/systemd/system/haven-wishlist-collector.path, /etc/systemd/system/haven-wishlist-collector.timer,
+                   /etc/systemd/system/haven-wishlist-preview.service,
                    /etc/systemd/system/haven-wishlist-language.service, /etc/systemd/system/haven-wishlist-notify.service]
           changed_when: false
 
