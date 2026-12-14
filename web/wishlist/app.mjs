@@ -312,7 +312,8 @@ function row(entry, measured) {
     source.collection === 'unsupported' ? 'Obchod bez sledování' : price == null ? 'Cena není k dispozici' : '';
   return `<li class="product-row${entry.id === highlightedId ? ' is-new' : ''}">
     <a class="item-title" href="${overviewPath}items/${id}" data-action="detail" data-id="${id}">
-      ${thumbnail(entry.image, {lazy:true})}<span>${name}</span></a>
+      ${thumbnail(entry.image, {lazy:true})}<span>${name}
+      ${['failed', 'blocked'].includes(entry.collection) ? '<span aria-hidden="true"> ⚠</span><span class="sr-only"> Kontrola ceny se nepodařila</span>' : ''}</span></a>
     <div class="item-meta">
       <a href="${escape(source.url)}" data-shop="${id}" target="_blank" rel="noopener noreferrer">${escape(shop)}</a>
       ${alzaPriceVerified ? '<span class="verified-price">Cena ověřena</span>' : availability(source, stockChange, true)}
@@ -1712,8 +1713,8 @@ async function liveAction(button) {
         const current=entryById(id);await api.command('restore',{entry_id:id,expected_version:current.version});await loadLive();toast('Položka je zpět.');
       });
     }else if(kind==='refresh'){
-      if(result.data?.refresh_status==='postponed')toast('Další kontrola může proběhnout nejdříve '+new Date(result.data.retry_at).toLocaleString('cs-CZ')+'.');
-      else{toast('Kontrola ceny je zařazená.');pollRefresh(id).catch(error=>toast(error.message));}
+      toast(result.data?.refresh_status === 'running' ? 'Kontrola ceny už probíhá.' : 'Kontrola ceny je zařazená.');
+      pollRefresh(id, entry.lastAttemptAt ?? null).catch(error => toast(error.message));
     }else toast({restore:'Položka je obnovená.',unmute:'Upozornění jsou znovu zapnutá.',void:'Nákup je stornovaný.',
       'remove-offer':'Nabídka je odebraná.'}[kind]);
   }catch(error){if(!error.uncertain)pendingActions.delete(binding);if(error.code==='conflict')await loadLive();throw error;}
@@ -1739,8 +1740,9 @@ async function pollRefresh(id, start = entryById(id)?.lastAttemptAt) {
       const response=await api.command('get',{entry_id:id}),entry=api.toUI(response.data.entry);
       if(entry.lastAttemptAt && entry.lastAttemptAt!==start){
         await loadLive();
-        const message = entry.collection==='ok' ? 'Kontrola ceny a dostupnosti je dokončená.' :
-          entry.collection==='unsupported' ? 'Odkaz je uložený. Tento obchod Haven zatím neumí sledovat.' :
+        const verified = ['structured_offer_candidate', 'source_out_of_stock'].includes(entry.collectionReason);
+        const message = verified ? 'Kontrola ceny a dostupnosti je dokončená.' :
+          entry.collectionReason === 'unsupported_shop' ? 'Odkaz je uložený. Tento obchod Haven zatím neumí sledovat.' :
           'Kontrola skončila bez ověřené ceny. Podrobnosti najdeš v detailu.';
         if (selected === id) setText($('#detail-announcement'), message);
         toast(message);

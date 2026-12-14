@@ -12,7 +12,7 @@ from uuid import uuid4
 from urllib.error import HTTPError
 
 from scripts.wishlist_collection import Collection
-from scripts.wishlist_domain import Wishlist
+from scripts.wishlist_domain import Wishlist, stamp
 from scripts.backup_runtime import PauseJournal
 from scripts.wishlist_operations import WEB_UPGRADE_UNITS
 from scripts.wishlist_notify import deliver_once
@@ -657,19 +657,33 @@ class WebDomainTests(unittest.TestCase):
         self.change("unmute", self.get(entry))
         self.assertEqual(self.change("void_purchase", self.get(entry), purchase_id=purchase["id"])["code"], "conflict")
 
-    def test_manual_refresh_respects_shop_backoff_without_mutating_deadlines(self):
+    def test_manual_refresh_runs_during_shop_backoff_without_using_automatic_retry(self):
         entry = self.add()
         self.observe()
+        self.now += timedelta(days=1)
+        collection = Collection(self.domain)
+        automatic = collection.handle({"protocol_version": 1, "operation": "collection.claim",
+                                       "claim_id": uuid4().hex})
+        blocked = {"status": "blocked", "reason": "source_http_429", "http_status": 429, "retry_after": 60}
+        collection.handle({"protocol_version": 1, "operation": "collection.complete",
+                           "job": automatic["job"], "result": blocked})
+        self.now += timedelta(seconds=1)
         before = self.get(entry)
         result = self.change("refresh", before)
-        self.assertEqual(result["data"]["refresh_status"], "postponed")
-        self.assertEqual(self.get(entry)["next_collection_at"], before["next_collection_at"])
-        retry = self.now + timedelta(days=3)
-        self.domain.store.db.execute("INSERT INTO collection_hosts VALUES (?,?)", ("www.momenti.cz", retry.isoformat()))
-        self.now += timedelta(hours=1)
-        result = self.change("refresh", self.get(entry))
-        self.assertEqual(result["data"]["refresh_status"], "postponed")
-        self.assertIn(retry.date().isoformat(), result["data"]["retry_at"])
+        self.assertEqual(result["data"]["refresh_status"], "queued")
+        manual = collection.handle({"protocol_version": 1, "operation": "collection.claim",
+                                    "claim_id": uuid4().hex})
+        self.assertEqual(manual["job"]["offer_id"], automatic["job"]["offer_id"])
+        self.assertEqual(self.change("refresh", self.get(entry))["data"]["refresh_status"], "running")
+        self.assertEqual(collection.handle({"protocol_version": 1, "operation": "collection.complete",
+                                            "job": manual["job"], "result": blocked})["code"], "ok")
+        after = self.get(entry)
+        self.assertEqual(after["next_collection_at"], before["next_collection_at"])
+        self.assertEqual(after["collection_status"], "pending")
+        self.assertEqual(after["collection_reason"], "source_http_429")
+        self.assertEqual(after["last_attempt_at"], stamp(self.now))
+        self.assertEqual(collection.handle({"protocol_version": 1, "operation": "collection.claim",
+                                            "claim_id": uuid4().hex})["code"], "idle")
 
     def test_history_pages_are_signed_and_preserve_all_observations(self):
         entry = self.add()

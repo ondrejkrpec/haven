@@ -579,15 +579,16 @@ class WebApplication:
         if entry["state"] != "active":
             return self.domain.response(request_id, "conflict")
         now = self.domain.clock()
-        retry = db.execute("SELECT retry_at FROM collection_hosts WHERE shop_host=?", (entry["shop_host"],)).fetchone()
-        dates = [instant(retry[0])] if retry else []
-        if entry["last_attempt_at"]:
-            dates.append(instant(entry["last_attempt_at"]) + timedelta(minutes=10))
-        if dates and max(dates) > now:
-            return self.domain.response(request_id, "ok", data={"refresh_status": "postponed", "retry_at": stamp(max(dates))})
+        from scripts.wishlist_collection import MANUAL_PREFIX
+
         if db.execute("SELECT 1 FROM collection_jobs WHERE offer_id=? AND status='running'", (entry["offer_id"],)).fetchone():
             return self.domain.response(request_id, "ok", data={"refresh_status": "running"})
-        db.execute("UPDATE offers SET next_collection_at=? WHERE offer_id=?", (stamp(now), entry["offer_id"]))
+        queued = db.execute("""INSERT INTO metadata (key,value)
+            SELECT ?,CAST(collection_generation AS TEXT) FROM offers WHERE offer_id=?
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value""",
+            (MANUAL_PREFIX + entry["offer_id"], entry["offer_id"]))
+        if not queued.rowcount:
+            return self.domain.response(request_id, "ok", data={"refresh_status": "queued"})
         db.execute("UPDATE entries SET version=version+1, updated_at=? WHERE entry_id=? AND owner_id=?",
                    (stamp(now), entry["entry_id"], self.domain.owner_id))
         result = self.domain._result(db, request_id, entry["entry_id"], committed=True)
