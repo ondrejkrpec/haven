@@ -92,7 +92,7 @@ class ContractTests(unittest.TestCase):
     def test_connect_authority_is_not_a_general_proxy(self):
         valid = b"CONNECT www.alza.cz:443 HTTP/1.1\r\nHost: www.alza.cz:443\r\n\r\n"
         self.assertEqual(authority(valid), "www.alza.cz")
-        for host in ("vilgain.cz", VILGAIN_VERIFICATION_HOST):
+        for host in ("vilgain.cz", VILGAIN_VERIFICATION_HOST, "roborock.cz"):
             self.assertEqual(authority(valid.replace(b"www.alza.cz", host.encode())), host)
         for raw in (valid.replace(b"www.alza.cz", b"127.0.0.1"), valid.replace(b":443", b":80"),
                     valid.replace(b"Host: www.alza.cz:443", b"Host: other.example:443"),
@@ -114,6 +114,34 @@ class ContractTests(unittest.TestCase):
         validate_browser_result(result, command)
         with self.assertRaises(ValueError):
             validate_browser_result(result | {"variant_url": "https://vilgain.cz/other/small-10001"}, command)
+
+
+    def test_roborock_browser_accepts_only_products_or_a_catalog_query(self):
+        url = "https://roborock.cz/products/synthetic"
+        command = {"protocol_version": 1, "operation": "browser.preview", "url": url}
+        self.assertEqual(validate_admission(command), "roborock.cz")
+        self.assertEqual(validate_admission(command | {"url": url + "?variant=1001"}), "roborock.cz")
+        for product_url in (url + "?checkout=true", url.replace(".cz", ".com"), "https://roborock.cz/cart"):
+            with self.assertRaises(ValueError):
+                validate_admission(command | {"url": product_url})
+        catalog = {"protocol_version": 1, "operation": "browser.catalog", "query": "1234567890128"}
+        self.assertEqual(validate_admission(catalog), "roborock.cz")
+        with self.assertRaises(ValueError):
+            validate_admission(catalog | {"query": "https://other.invalid"})
+        validate_browser_result({"http_status": 200, "retry_after": 0, "urls": [url]}, catalog)
+        with self.assertRaises(ValueError):
+            validate_browser_result({"http_status": 200, "retry_after": 0, "urls": ["https://other.invalid"]}, catalog)
+
+
+class RoborockBrowserTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shop_retry_after_is_returned_without_reading_the_body(self):
+        url = "https://roborock.cz/products/synthetic"
+        page = AsyncMock()
+        response = page.goto.return_value
+        response.status, response.url, response.headers = 429, url, {"retry-after": "120"}
+        result = await browser_module.read_roborock(page, url, preview=True, catalog=False)
+        self.assertEqual((result["status"], result["http_status"], result["retry_after"]), ("blocked", 429, 120))
+        response.body.assert_not_awaited()
 
 
 class EgressTests(unittest.IsolatedAsyncioTestCase):

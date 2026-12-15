@@ -179,7 +179,7 @@ The add dialog starts with the URL field. Saving and optional fields become avai
 
 A Czech Intimissimi URL with a colour parameter can offer a size picker when the primary product DOM and structured SKUs agree on the model and colour. The selected size opens a separate exact-variant preview. Price, availability and photos come from that verified variant. A colour page by itself provides only size choices.
 
-For the Czech Roborock store, a plain product link resolves to the offer matching the product's selected SKU. The preview fills in the exact variant URL. An explicit `variant` selects that version, including a set when the shop offers one. A product-wide photo is only used for the matching selected SKU.
+For the Czech store at `roborock.cz`, a plain product link resolves to the offer matching the product's selected SKU. The preview fills in the exact variant URL. An explicit `variant` selects that version. Links from the shop’s collections resolve to the same product page. A product-wide photo is only used for the matching selected SKU.
 
 For Vilgain, the preview completes a Czech product link with the variant currently selected by the shop. To track another size, flavour or multipack, paste its own product URL. A photo is available for an explicit link when the shop's image metadata identifies that variant. When enabled, the link:wishlist-browser.adoc#_optional_vilgain_browser_fallback[isolated browser fallback] can extend a Vilgain preview to 40 seconds.
 

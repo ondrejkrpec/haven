@@ -10,9 +10,9 @@ import signal
 import sys
 from uuid import uuid4
 
-from scripts.wishlist_collection import JOB_KEYS, VILGAIN_ADAPTER, validate_result
+from scripts.wishlist_collection import JOB_KEYS, ROBOROCK_ADAPTER, VILGAIN_ADAPTER, validate_result
 from scripts.wishlist_fetch import failure
-from scripts.wishlist_media import IMAGE_FRAME_LIMIT
+from scripts.wishlist_media import IMAGE_FRAME_LIMIT, ROBOROCK
 from scripts.wishlist_protocol import MAX_FRAME, close_writer, decode, peer_uid, read_frame, write_frame
 from scripts.wishlist_socket import PeerServer, socket_path
 
@@ -29,11 +29,11 @@ class CollectionServer(PeerServer):
 
 def validate_endpoint(config):
     if (not isinstance(config, dict) or not {"socket", "service_uid"} <= set(config)
-            or set(config) - {"socket", "service_uid", "browser", "vilgain_browser"}
+            or set(config) - {"socket", "service_uid", "browser", "vilgain_browser", "roborock_browser"}
             or type(config["service_uid"]) is not int or not 1 <= config["service_uid"] < 2**31):
         raise ValueError("collector_endpoint")
     socket_path(config["socket"])
-    for key in ("browser", "vilgain_browser"):
+    for key in ("browser", "vilgain_browser", "roborock_browser"):
         if key not in config:
             continue
         browser = config[key]
@@ -123,6 +123,13 @@ async def collect(endpoint, *, maximum=20, fetcher=run_fetch):
             result = await request(endpoint["browser"], {"protocol_version": 1, "operation": "browser.fetch",
                 "url": admission["url"], "job": admission["job"]}, timeout=70)
             validate_result(result)
+        elif "roborock_browser" in endpoint and admission["job"]["adapter"] == ROBOROCK_ADAPTER:
+            try:
+                result = await request(endpoint["roborock_browser"], {"protocol_version": 1, "operation": "browser.fetch",
+                    "url": admission["url"], "job": admission["job"]}, timeout=18)
+                validate_result(result, shop=ROBOROCK)
+            except (OSError, EOFError, ValueError, TimeoutError):
+                result = failure("network_failed")
         else:
             result = await fetcher(admission)
             if ("vilgain_browser" in endpoint and admission["job"]["adapter"] == VILGAIN_ADAPTER

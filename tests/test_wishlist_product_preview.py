@@ -153,7 +153,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
                               "price": "100.00", "availability": "in_stock"}}
 
         async def catalog(payload, **_):
-            if payload["shop"] == "cz.roborock.com":
+            if payload["shop"] == "roborock.cz":
                 return {"http_status": 429, "retry_after": 20, "urls": None}
             urls = [wrong, match] if payload["shop"] == "www.ifantazie.cz" and payload["query"] == "pánev 24 cm" else []
             return {"http_status": 200, "retry_after": 0, "urls": urls}
@@ -171,7 +171,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("www.fabini.cz", [call.args[0]["shop"] for call in catalogs.await_args_list])
         self.assertEqual([call.args[0]["query"] for call in catalogs.await_args_list
                           if call.args[0]["shop"] == "www.kulina.cz"], [barcode])
-        self.assertEqual(server.retry_until["cz.roborock.com"], 86500)
+        self.assertEqual(server.retry_until["roborock.cz"], 86500)
         self.assertEqual((await server.respond(command))["data"], {"status": "retry_later"})
 
     async def test_offer_search_rejects_replaced_source_without_catalog_or_model_calls(self):
