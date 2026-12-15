@@ -107,7 +107,7 @@ Allow at most three redirects, retaining original hostname and exact normalized 
 |`www.fabini.cz` |`fabini-jsonld-v1` |Exact-offer JSON-LD, preserving variant queries.
 |`www.ifantazie.cz` |`ifantazie-microdata-v1` |Scoped Shoptet Product/Offer microdata; shipping/banner prices are not product prices.
 |`www.alza.cz` |`alza-public-price-v1` |Exact new-product JSON-LD plus matching primary visible gross price; optional isolated virtual browser.
-|`cz.roborock.com` |`roborock-shopify-v1` |Exact CZK offer and variant SKU in the public Shopify product JSON-LD. A bare link uses the variant explicitly identified by the product SKU.
+|`roborock.cz` |`roborock-cz-shopify-v1` |Exact CZK price, availability, variant SKU and optional GTIN in the Czech Shopify product JSON-LD. A bare link uses the verified selected SKU. Product links within collections resolve to the same canonical listing.
 |`www.intimissimi.com` |`intimissimi-public-price-v1` |CZ full model/colour/size PID, matching selected variant, public JSON-LD/visible CZK price and exact-size inventory.
 |`vilgain.cz` |`vilgain-jsonld-v1` |Czech product picker and the exact variant's JSON-LD Offer, verified against the displayed CZK price.
 |`www.kulina.cz` |`kulina-heureka-feed-v1` |Exact Czech product microdata with a matching visible CZK price, or an exact offer in the Czech Heureka feed.
@@ -144,6 +144,13 @@ The subsequent link:wishlist-browser.adoc[isolated Chromium/Xvfb integration] su
 Every stored observation has `conditions_verification=not_verified`. Structured data is an observed offer candidate, not independent verification of visible coupons, membership, shipping or checkout conditions. W3 adds no deal calculations, buying recommendations or notification summaries. Logs contain fixed reasons and job IDs, never raw pages, source URLs, product details or exception text.
 
 Lists show the last price/date, uncertainty and collection status. Details add availability, full observation time, latest failure and next deadline; the structured get API returns ten recent observations. Failure retains the prior amount/time. A missed deadline by more than an hour displays stale. Telegram read receipts remain historical; send a fresh request for current state. Natural-language price questions retain W5 restrictions; deterministic list/detail show saved observations.
+
+== Czech Roborock storefront
+
+The shop's public product documents link each offer to its own Shopify variant. Verify the canonical product, exact variant, SKU and CZK price. The shop's predictive search can lead to listings by EAN. Each candidate passes the same exact-offer check before it is suggested.
+
+Set `haven_wishlist_roborock_browser_enabled: true` in the wishlist web deployment configuration to use the prepared isolated Chromium service for Roborock preview, collection and catalog searches. The browser requests the public document without JavaScript and uses the same bounded JSON-LD extractor as direct collection. Its egress is limited to this shop for these requests. A server response with `Retry-After` postpones subsequent requests.
+
 
 == Fabini transport repair, 2026-11-15
 

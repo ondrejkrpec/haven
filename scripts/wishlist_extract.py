@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
-from scripts.wishlist_media import DATART, FLAMARO, POTTEN, image_url, product_image
+from scripts.wishlist_media import DATART, FLAMARO, POTTEN, ROBOROCK, image_url, product_image
 
 MAX_BYTES = 4 * 1024 * 1024
 VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
@@ -20,6 +20,7 @@ AVAILABILITY = {
 POTTEN_PRODUCT_PATH = re.compile(
     r"(?P<product>/p/[a-z0-9][a-z0-9-]*)(?:/(?P<variant>(?=[A-Z0-9-]{1,100}$)[A-Z0-9][A-Z0-9-]*-V[0-9]+))?"
 )
+ROBOROCK_PRODUCT_PATH = re.compile(r"(?:/collections/[a-z0-9][a-z0-9-]*)?(/products/[a-z0-9][a-z0-9-]*)")
 HTML_PRODUCT_PATH = re.compile(r"/[a-z0-9][a-z0-9-]*\.html")
 DATART_STOCK_LABELS = {"state-inStock": "in_stock", "state-atSupplier": "backorder", "state-onlyPickup": "limited"}
 FLAMARO_STOCK_LABELS = {"skladem": "InStock", "na dotaz": "OutOfStock", "nedostupné": "OutOfStock",
@@ -45,7 +46,10 @@ def identity(url):
     query = tuple(sorted((k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
                          if not k.lower().startswith("utm_")
                          and not (parsed.hostname == POTTEN and k == "recommId")))
-    return parsed.hostname.lower(), parsed.path.rstrip("/") or "/", query
+    host, path = parsed.hostname.lower(), parsed.path.rstrip("/") or "/"
+    if host == ROBOROCK and (product := ROBOROCK_PRODUCT_PATH.fullmatch(path)):
+        path = product[1]
+    return host, path, query
 
 
 def type_name(value):
@@ -313,6 +317,9 @@ def exact_offer(products, requested, required_condition, *, identify=False, allo
             if availability is None:
                 raise ExtractionError("unknown_availability")
             if (requested[0] == POTTEN or allow_unpriced) and availability == "out_of_stock":
+                currency, price = None, None
+            elif (requested[0] == ROBOROCK and availability == "out_of_stock"
+                  and not values(offer, "price") and one(offer, "priceCurrency", required=False) in (None, "CZK")):
                 currency, price = None, None
             else:
                 currency = one(offer, "priceCurrency")
@@ -585,7 +592,9 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
         potten_image = None
         if potten_path:
             products, potten_image = potten_product(products, document, requested, potten_path, source_url)
-        if requested[0] == "cz.roborock.com":
+        if requested[0] == ROBOROCK:
+            if set(canonical) != {(requested[0], requested[1], ())}:
+                raise ExtractionError("canonical_mismatch")
             products, variant_url = roborock_variants(products, requested)
         if flamaro:
             offer, image = flamaro_offer(products, document, requested, source_url, required_condition, identify=identify)

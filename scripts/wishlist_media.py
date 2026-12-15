@@ -8,6 +8,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 POTTEN = "www.pottenpannen.cz"
 DATART = "www.datart.cz"
 FLAMARO = "www.flamaro.cz"
+ROBOROCK = "roborock.cz"
 
 # Add a CDN only for its corresponding merchant. Unlisted sources use a placeholder.
 IMAGE_HOSTS = {
@@ -16,7 +17,7 @@ IMAGE_HOSTS = {
     "www.fabini.cz": {"www.fabini.cz", "cdn.shopify.com"},
     "www.ifantazie.cz": {"www.ifantazie.cz", "cdn.myshoptet.com"},
     "www.intimissimi.com": {"www.intimissimi.com", "static.intimissimi.com", "static.calzedonia.com"},
-    "cz.roborock.com": {"cz.roborock.com", "cdn.shopify.com"},
+    ROBOROCK: {ROBOROCK},
     "vilgain.cz": {"cdn.vilgain.com"},
     "www.kulina.cz": {"www.kulina.cz"},
     POTTEN: {"pottenpannen-prod-images-azamdsashedcdrf0.a03.azurefd.net"},
@@ -74,9 +75,8 @@ def image_url(shop, value):
             if not re.fullmatch(r"/usr/www\.ifantazie\.cz/user/shop/(?:big|detail|orig)/[\w .~()+-]+",
                                 unquote(parsed.path, errors="strict")):
                 return None
-        if shop == "cz.roborock.com":
-            prefix = r"/cdn/shop" if parsed.hostname == shop else r"/s/files/1/0740/0862/5402"
-            if not re.fullmatch(prefix + r"/(?:files|products)/[A-Za-z0-9._ -]+",
+        if shop == ROBOROCK:
+            if not re.fullmatch(r"/cdn/shop/(?:files|products)/[A-Za-z0-9._ -]+",
                                 unquote(parsed.path, errors="strict")):
                 return None
         if (shop == parsed.hostname == "www.intimissimi.com" and INTIMISSIMI_ORIGINAL.fullmatch(parsed.path)):

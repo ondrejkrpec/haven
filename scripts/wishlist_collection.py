@@ -12,7 +12,7 @@ from scripts import wishlist_price_watch as price_watch
 from scripts.wishlist_discovery import CATALOGS
 from scripts.wishlist_domain import canonical, digest, instant, stamp
 from scripts.wishlist_extract import AVAILABILITY, amount, gtin_key
-from scripts.wishlist_media import DATART, FLAMARO, POTTEN, image_url
+from scripts.wishlist_media import DATART, FLAMARO, POTTEN, ROBOROCK, image_url
 
 DAY = 86400
 RETRY_LIMIT = 3
@@ -20,6 +20,7 @@ DEFAULT_RETRY_DELAY = 15 * 60
 MANUAL_PREFIX = "collection_manual:"
 RETRY_PREFIX = "collection_retry:"
 LEASE = 120
+ROBOROCK_ADAPTER = "roborock-cz-shopify-v1"
 VILGAIN_ADAPTER = "vilgain-jsonld-v1"
 KULINA_ADAPTER = "kulina-heureka-feed-v1"
 POTTEN_ADAPTER = "potten-pannen-jsonld-v1"
@@ -27,7 +28,7 @@ DATART_ADAPTER = "datart-jsonld-v1"
 FLAMARO_ADAPTER = "flamaro-jsonld-v1"
 ADAPTERS = {"www.momenti.cz": "momenti-microdata-v1", "www.fabini.cz": "fabini-jsonld-v1",
             "www.ifantazie.cz": "ifantazie-microdata-v1", "www.alza.cz": "alza-public-price-v1",
-            "www.intimissimi.com": "intimissimi-public-price-v1", "cz.roborock.com": "roborock-shopify-v1",
+            "www.intimissimi.com": "intimissimi-public-price-v1", ROBOROCK: ROBOROCK_ADAPTER,
             "vilgain.cz": VILGAIN_ADAPTER, "www.kulina.cz": KULINA_ADAPTER, POTTEN: POTTEN_ADAPTER,
             DATART: DATART_ADAPTER, FLAMARO: FLAMARO_ADAPTER}
 JOB_KEYS = {"job_id", "attempt_id", "offer_id", "generation", "entry_version", "url_sha256", "adapter"}
@@ -82,11 +83,15 @@ def validate_result(result, *, shop=None):
 
 def pinned_variant(db, offer_id):
     # A catalog history ID verifies the requested URL independently of a merchant SKU.
-    previous = db.execute("""SELECT sku, currency FROM observations WHERE offer_id=? AND adapter<>?
-        ORDER BY sequence DESC LIMIT 1""", (offer_id, alza_history.ADAPTER)).fetchone()
+    previous = db.execute("""SELECT a.sku, a.currency, a.adapter, o.shop_host
+        FROM observations a JOIN offers o ON o.offer_id=a.offer_id WHERE a.offer_id=? AND a.adapter<>?
+        ORDER BY a.sequence DESC LIMIT 1""", (offer_id, alza_history.ADAPTER)).fetchone()
     saved = db.execute("SELECT value FROM metadata WHERE key=?", ("collection_availability:" + offer_id,)).fetchone()
     availability = json.loads(saved[0]) if saved else {}
-    sku = previous["sku"] if previous else (availability.get("sku") if availability.get("availability") != "unknown" else None)
+    sku = availability.get("sku") if availability.get("availability") != "unknown" else None
+    # Migrated Roborock observations retain the previous merchant's SKU in history.
+    if previous and (previous["shop_host"] != ROBOROCK or previous["adapter"] != "roborock-shopify-v1"):
+        sku = previous["sku"]
     return sku, previous["currency"] if previous else None, availability
 
 

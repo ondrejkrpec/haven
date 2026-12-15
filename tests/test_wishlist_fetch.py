@@ -260,31 +260,48 @@ class FetchTests(unittest.TestCase):
                 self.assertEqual(result.get("mime") == "image/png", accepted)
 
     def test_roborock_bare_link_uses_the_shop_selected_variant_and_pins_preview_url(self):
-        url = "https://cz.roborock.com/products/synthetic"
+        url = "https://roborock.cz/products/synthetic"
         primary_url = url + "?variant=100000001"
         alternative = url + "?variant=100000002"
         first = product(url=primary_url, sku="SYNTHETIC-BASE")["offers"]
         second = product(url=alternative, price="350", sku="SYNTHETIC-SET")["offers"]
-        image = "https://cz.roborock.com/cdn/shop/files/synthetic.png?v=100"
+        image = "https://roborock.cz/cdn/shop/files/synthetic.png?v=100"
         record = product() | {"url": url, "sku": "SYNTHETIC-BASE", "offers": [first, second], "image": image}
-        html = page(record).encode()
+        canonical = f'<link rel="canonical" href="{url}">'
+        html = (canonical + page(record)).encode()
         with self.responses((200, {"Content-Type": "text/html"}, html)):
-            result = fetch.fetch(url, "roborock-shopify-v1", preview=True)
+            result = fetch.fetch(url, fetch.ROBOROCK_ADAPTER, preview=True)
             self.assertEqual(result["offer"]["price"], "249.90")
             self.assertEqual(result["variant_url"], primary_url)
             self.assertEqual(result["image_url"], image)
         with self.responses((200, {"Content-Type": "text/html"}, html)):
-            result = fetch.fetch(url, "roborock-shopify-v1")
+            result = fetch.fetch(url, fetch.ROBOROCK_ADAPTER)
             self.assertEqual(result["offer"]["sku"], "SYNTHETIC-BASE")
             self.assertNotIn("variant_url", result)
         with self.responses((200, {"Content-Type": "text/html"}, html)):
-            result = fetch.fetch(alternative, "roborock-shopify-v1")
+            result = fetch.fetch(alternative, fetch.ROBOROCK_ADAPTER)
             self.assertEqual(result["offer"]["sku"], "SYNTHETIC-SET")
             self.assertEqual(result["offer"]["price"], "350.00")
             self.assertNotIn("image_url", result)
-        for changed in (record | {"sku": "UNCONFIRMED"}, record | {"offers": [first, second | {"sku": "SYNTHETIC-BASE"}]}):
-            with self.responses((200, {"Content-Type": "text/html"}, page(changed).encode())):
-                self.assertEqual(fetch.fetch(url, "roborock-shopify-v1")["reason"], "offer_unverified")
+        for changed in (record | {"sku": "UNCONFIRMED"}, record | {"offers": [first, second | {"sku": "SYNTHETIC-BASE"}]},
+                        record | {"offers": [first | {"validForMemberTier": "club"}, second]}):
+            with self.responses((200, {"Content-Type": "text/html"}, (canonical + page(changed)).encode())):
+                self.assertEqual(fetch.fetch(url, fetch.ROBOROCK_ADAPTER)["reason"], "offer_unverified")
+
+        sold_out = first | {"availability": "https://schema.org/OutOfStock", "gtin13": 1234567890128}
+        del sold_out["price"]
+        html = (canonical + page(record | {"offers": [sold_out, second]})).encode()
+        with self.responses((200, {"Content-Type": "text/html"}, html)) as (clients, _):
+            collection = url.replace("/products/", "/collections/synthetic-category/products/")
+            result = fetch.fetch(collection, fetch.ROBOROCK_ADAPTER, preview=True, identify=True)
+            self.assertEqual(clients[0].request.call_args.args[1], "/products/synthetic")
+            self.assertEqual(result["variant_url"], primary_url)
+            self.assertEqual(result["reason"], "source_out_of_stock")
+            self.assertEqual(result["gtin"], "1234567890128")
+        with self.responses() as (_, connect):
+            self.assertEqual(fetch.fetch(url.replace("roborock.cz", "cz.roborock.com"),
+                                         fetch.ROBOROCK_ADAPTER)["reason"], "destination_denied")
+            connect.assert_not_called()
 
     def test_vilgain_preview_and_collection_agree_on_exact_variant(self):
         picture = "https://cdn.vilgain.com/image/product/facebook-preview/00000000-0000-0000-0000-000000000001?v=100"

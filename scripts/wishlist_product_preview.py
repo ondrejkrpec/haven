@@ -17,18 +17,19 @@ from scripts.wishlist_discovery import CATALOGS, KULINA, MAX_RESULTS, product_li
 from scripts.wishlist_domain import source_host
 from scripts.wishlist_extract import gtin_key
 from scripts.wishlist_language_contract import PRODUCT_CATEGORIES, discovery_query
-from scripts.wishlist_media import DATART, FLAMARO, IMAGE_FRAME_LIMIT, image_url
+from scripts.wishlist_media import ROBOROCK, DATART, FLAMARO, IMAGE_FRAME_LIMIT, image_url
 from scripts.wishlist_socket import PeerServer
 
 
 class PreviewServer(PeerServer):
     def __init__(self, path, *, ingress_uid, fetcher=run_fetch_process, clock=time.monotonic, category_endpoint=None,
                  image_fetcher=run_image_process, alza_history_enabled=False, catalog_fetcher=fetch_process,
-                 vilgain_browser=None):
+                 vilgain_browser=None, roborock_browser=None):
         super().__init__(path, ingress_uid=ingress_uid, deadline=25, max_connections=4, response_limit=IMAGE_FRAME_LIMIT)
         if vilgain_browser is not None:
             self.deadline = 36
         self.vilgain_browser = vilgain_browser
+        self.roborock_browser = roborock_browser
         self.adapters = {host: adapter for host, adapter in ADAPTERS.items() if host != alza_history.SHOP}
         if alza_history_enabled:
             self.adapters[alza_history.SHOP] = alza_history.ADAPTER
@@ -86,8 +87,11 @@ class PreviewServer(PeerServer):
         if not self.reserve_host(host):
             return result | {"data": {"status": "retry_later"}}
         try:
-            identity = {"identify": True} if host in CATALOGS else {}
-            outcome = await self.fetcher({"url": url, "adapter": adapter}, timeout=8, preview=True, **identity)
+            if host == ROBOROCK and self.roborock_browser is not None:
+                outcome = await self.read_roborock(url)
+            else:
+                identity = {"identify": True} if host in CATALOGS else {}
+                outcome = await self.fetcher({"url": url, "adapter": adapter}, timeout=8, preview=True, **identity)
             if self.vilgain_browser is not None and adapter == VILGAIN_ADAPTER and vilgain_needs_browser(outcome):
                 try:
                     candidate = await socket_request(self.vilgain_browser, {"protocol_version": 1,
@@ -137,10 +141,26 @@ class PreviewServer(PeerServer):
         self.next_attempt[host] = now + 2
         return True
 
+    async def read_roborock(self, url):
+        from scripts.wishlist_fetch import failure
+
+        if not product_link(ROBOROCK, url):
+            return failure("destination_denied")
+        try:
+            result = await socket_request(self.roborock_browser, {"protocol_version": 1, "operation": "browser.preview",
+                                                                  "url": url}, timeout=10)
+            validate_result({key: value for key, value in result.items() if key != "variant_url"}, shop=ROBOROCK)
+            return result
+        except (OSError, EOFError, ValueError, TimeoutError):
+            return failure("network_failed")
+
     async def identify(self, host, url):
-        result = await self.fetcher({"url": url, "adapter": self.adapters[host]},
-                                    timeout=7 if host in (FLAMARO, KULINA) else 4.5,
-                                    preview=True, identify=True)
+        if host == ROBOROCK and self.roborock_browser is not None:
+            result = await self.read_roborock(url)
+        else:
+            result = await self.fetcher({"url": url, "adapter": self.adapters[host]},
+                                        timeout=7 if host in (FLAMARO, KULINA) else 4.5,
+                                        preview=True, identify=True)
         self.defer_host(host, result)
         return result
 
@@ -154,7 +174,13 @@ class PreviewServer(PeerServer):
             return None
 
     async def search_catalog(self, host, query):
-        result = await self.catalog_fetcher({"shop": host, "query": query}, timeout=7 if host == KULINA else 4, mode="--catalog")
+        if host == ROBOROCK and self.roborock_browser is not None:
+            result = await socket_request(self.roborock_browser, {"protocol_version": 1, "operation": "browser.catalog",
+                                                                  "query": query}, timeout=7)
+            if set(result) != {"http_status", "retry_after", "urls"}:
+                return None
+        else:
+            result = await self.catalog_fetcher({"shop": host, "query": query}, timeout=7 if host == KULINA else 4, mode="--catalog")
         self.defer_host(host, result)
         return result.get("urls")
 
@@ -197,7 +223,7 @@ class PreviewServer(PeerServer):
                         return True, {"url": link, "name": offer["name"], "price": offer["price"],
                                       "availability": offer["availability"]}
                 return checked, None
-        except (TimeoutError, KeyError, TypeError, ValueError, OSError):
+        except (TimeoutError, EOFError, KeyError, TypeError, ValueError, OSError):
             return False, None
         finally:
             self.active_hosts.remove(host)
@@ -315,7 +341,8 @@ class PreviewServer(PeerServer):
                 self.image_locks[key] = lock, users - 1
 
 
-async def serve(path, ingress_uid, language_uid, *, alza_history_enabled=False, vilgain_browser_uid=None):
+async def serve(path, ingress_uid, language_uid, *, alza_history_enabled=False, vilgain_browser_uid=None,
+                roborock_browser_uid=None):
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -323,11 +350,12 @@ async def serve(path, ingress_uid, language_uid, *, alza_history_enabled=False, 
     category_endpoint = None if language_uid is None else {
         "socket": "/run/haven-wishlist-language/category/request.sock", "service_uid": language_uid,
     }
+    def browser_endpoint(uid):
+        return None if uid is None else {"socket": "/run/haven-wishlist-browser/request.sock", "service_uid": uid}
+
     server = PreviewServer(path, ingress_uid=ingress_uid, category_endpoint=category_endpoint,
-                           alza_history_enabled=alza_history_enabled,
-                           vilgain_browser=None if vilgain_browser_uid is None else {
-                               "socket": "/run/haven-wishlist-browser/request.sock", "service_uid": vilgain_browser_uid,
-                           })
+                           alza_history_enabled=alza_history_enabled, vilgain_browser=browser_endpoint(vilgain_browser_uid),
+                           roborock_browser=browser_endpoint(roborock_browser_uid))
     await server.start()
     try:
         await stopped.wait()
@@ -342,9 +370,10 @@ def main():
     parser.add_argument("--language-uid", type=int)
     parser.add_argument("--alza-history", action="store_true")
     parser.add_argument("--vilgain-browser-uid", type=int)
+    parser.add_argument("--roborock-browser-uid", type=int)
     args = parser.parse_args()
     asyncio.run(serve(args.socket, args.client_uid, args.language_uid, alza_history_enabled=args.alza_history,
-                      vilgain_browser_uid=args.vilgain_browser_uid))
+                      vilgain_browser_uid=args.vilgain_browser_uid, roborock_browser_uid=args.roborock_browser_uid))
 
 
 if __name__ == "__main__":

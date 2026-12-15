@@ -8,34 +8,34 @@
   ansible.builtin.slurp:
     src: "{{ item }}"
   loop: [/etc/haven-wishlist-browser/browser.json, /etc/haven-wishlist-collector/config.json]
-  register: haven_vilgain_existing
+  register: haven_product_existing
 
 - name: Bind the clients to the prepared browser
   ansible.builtin.set_fact:
-    haven_web_vilgain_browser_uid: "{{ ansible_facts.getent_passwd['haven-browser'][1] | int }}"
-    haven_vilgain_browser_config: "{{ haven_vilgain_existing.results[0].content | b64decode | from_json }}"
-    haven_vilgain_collector_config: "{{ haven_vilgain_existing.results[1].content | b64decode | from_json }}"
+    haven_web_product_browser_uid: "{{ ansible_facts.getent_passwd['haven-browser'][1] | int }}"
+    haven_product_browser_config: "{{ haven_product_existing.results[0].content | b64decode | from_json }}"
+    haven_product_collector_config: "{{ haven_product_existing.results[1].content | b64decode | from_json }}"
 
 - name: Verify the prepared runtime and its pinned configuration
   ansible.builtin.stat:
     path: /opt/haven-wishlist-browser/runtime-pin.json
     checksum_algorithm: sha256
-  register: haven_vilgain_browser_pin
+  register: haven_product_browser_pin
 
 - name: Confirm the expected isolated browser installation
   ansible.builtin.assert:
     that:
-      - haven_vilgain_browser_pin.stat.checksum | default('') ==
+      - haven_product_browser_pin.stat.checksum | default('') ==
         (lookup('ansible.builtin.file', '../config/wishlist-browser-runtime.json', rstrip=false) | hash('sha256'))
-      - haven_vilgain_browser_config.socket == '/run/haven-wishlist-browser/request.sock'
-      - haven_vilgain_browser_config.python == '/opt/haven-wishlist-browser/venv/bin/python'
+      - haven_product_browser_config.socket == '/run/haven-wishlist-browser/request.sock'
+      - haven_product_browser_config.python == '/opt/haven-wishlist-browser/venv/bin/python'
 
 - name: Install the pinned browser code under the wishlist maintenance lease
   ansible.builtin.import_tasks: wishlist-browser-code.yml
 
 - name: Authorize only the separate preview peer at the browser socket
   ansible.builtin.copy:
-    content: "{{ haven_vilgain_browser_config | combine({'preview_uid': haven_web_preview_uid | int}) | to_json }}"
+    content: "{{ haven_product_browser_config | combine({'preview_uid': haven_web_preview_uid | int}) | to_json }}"
     dest: /etc/haven-wishlist-browser/browser.json
     owner: root
     group: haven-wishlist-browser
@@ -54,11 +54,13 @@
     state: present
     timeout: 10
 
-- name: Enable the Vilgain fallback for the collector
+- name: Configure the selected storefronts for the collector
   vars:
-    vilgain_endpoint: {socket: "{{ haven_vilgain_browser_config.socket }}", service_uid: "{{ haven_web_vilgain_browser_uid | int }}"}
+    browser_endpoint: {socket: "{{ haven_product_browser_config.socket }}", service_uid: "{{ haven_web_product_browser_uid | int }}"}
+    vilgain: "{{ {'vilgain_browser': browser_endpoint} if haven_wishlist_vilgain_browser_enabled | default(false) | bool else {} }}"
+    roborock: "{{ {'roborock_browser': browser_endpoint} if haven_wishlist_roborock_browser_enabled | default(false) | bool else {} }}"
   ansible.builtin.copy:
-    content: "{{ haven_vilgain_collector_config | combine({'vilgain_browser': vilgain_endpoint}) | to_json }}"
+    content: "{{ haven_product_collector_config | combine(vilgain, roborock) | to_json }}"
     dest: /etc/haven-wishlist-collector/config.json
     owner: root
     group: haven-wishlist-collection

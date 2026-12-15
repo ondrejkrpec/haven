@@ -5,14 +5,15 @@ import json
 import re
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
-from scripts.wishlist_extract import Document, HTML_PRODUCT_PATH, POTTEN_PRODUCT_PATH, identity, visible_nodes
-from scripts.wishlist_media import DATART, FLAMARO, POTTEN
+from scripts.wishlist_extract import Document, HTML_PRODUCT_PATH, POTTEN_PRODUCT_PATH, ROBOROCK_PRODUCT_PATH, identity, visible_nodes
+from scripts.wishlist_media import DATART, FLAMARO, POTTEN, ROBOROCK
 from scripts.wishlist_protocol import decode
 
 KULINA = "www.kulina.cz"
 SHOPTET = frozenset({"www.momenti.cz", "www.ifantazie.cz"})
-SHOPIFY = frozenset({"www.fabini.cz", "cz.roborock.com"})
+SHOPIFY = frozenset({"www.fabini.cz", ROBOROCK})
 CATALOGS = SHOPTET | SHOPIFY | {DATART, FLAMARO, KULINA, POTTEN}
+CATALOG_QUERY = re.compile(r"[^\W_][\w -]{1,95}", re.UNICODE)
 MAX_RESULTS = 3
 MAX_BYTES = 2 * 1024 * 1024
 TRACKING = frozenset({"_pos", "_psq", "_psid", "_ss"})
@@ -31,19 +32,23 @@ def product_link(shop, value):
             _, path, query = identity(parsed.geturl())
             pattern = POTTEN_PRODUCT_PATH if shop == POTTEN else HTML_PRODUCT_PATH
             return f"https://{shop}{path}" if not query and pattern.fullmatch(path) else None
-        if not re.fullmatch(r"/(?:products/)?[a-z0-9][a-z0-9-]*/?", parsed.path):
+        path = parsed.path.rstrip("/")
+        if shop == ROBOROCK and (product := ROBOROCK_PRODUCT_PATH.fullmatch(path)):
+            path = product[1]
+        if not re.fullmatch(r"/(?:products/)?[a-z0-9][a-z0-9-]*", path):
             return None
         query = parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=12)
     except ValueError:
         return None
     if (shop in SHOPTET or shop == KULINA) and not query and re.fullmatch(r"/[a-z0-9][a-z0-9-]*/?", parsed.path):
         return f"https://{shop}{parsed.path.rstrip('/')}/"
-    if shop not in SHOPIFY or not parsed.path.startswith("/products/"):
+    if shop not in SHOPIFY or not path.startswith("/products/"):
         return None
-    params = [(key, value) for key, value in query if key not in TRACKING]
+    params = [(key, value) for key, value in query if key not in TRACKING
+              and not (shop == ROBOROCK and key.lower().startswith("utm_"))]
     if params and (len(params) != 1 or params[0][0] != "variant" or not re.fullmatch(r"[1-9][0-9]{0,19}", params[0][1])):
         return None
-    return f"https://{shop}{parsed.path.rstrip('/')}" + ("?" + urlencode(params) if params else "")
+    return f"https://{shop}{path}" + ("?" + urlencode(params) if params else "")
 
 
 def potten_links(page, query):
@@ -116,12 +121,19 @@ def links(shop, body, query=None):
     return list(dict.fromkeys(url for value in found if (url := product_link(shop, value))))[:MAX_RESULTS]
 
 
+def shopify_search_path(query):
+    if not isinstance(query, str) or not CATALOG_QUERY.fullmatch(query):
+        raise ValueError("catalog_query")
+    return "/search/suggest.json?" + urlencode({"q": query, "resources[type]": "product",
+                                               "resources[limit]": MAX_RESULTS})
+
+
 def catalog(shop, query):
     from scripts.wishlist_fetch import connection, retry_delay, search_kulina_catalog
 
     result = {"http_status": None, "retry_after": 0, "urls": None}
     if (not isinstance(shop, str) or shop not in CATALOGS or not isinstance(query, str)
-            or not re.fullmatch(r"[^\W_][\w -]{1,95}", query, re.UNICODE)):
+            or not CATALOG_QUERY.fullmatch(query)):
         return result
     if shop == KULINA:
         return search_kulina_catalog(query)
@@ -138,8 +150,7 @@ def catalog(shop, query):
         path = "/vyhledavani/?" + urlencode({"string": query})
         media = "text/html"
     else:
-        path = "/search/suggest.json?" + urlencode({"q": query, "resources[type]": "product",
-                                                   "resources[limit]": MAX_RESULTS})
+        path = shopify_search_path(query)
         media = "application/json"
     try:
         client = connection(shop)
