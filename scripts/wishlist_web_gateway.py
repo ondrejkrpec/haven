@@ -215,6 +215,8 @@ class Application:
             result = self.preview_transport(endpoint, request | {"arguments": bound}, timeout=25)
             if result.get("code") == "ok":
                 result["data"]["entry_version"] = version
+                if result["data"].get("status") == "ready":
+                    result["data"]["checked_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.clock()))
             return result
         finally:
             self.discovery_slots.release()
