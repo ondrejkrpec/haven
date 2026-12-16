@@ -6,12 +6,12 @@ import re
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 from scripts.wishlist_extract import Document, HTML_PRODUCT_PATH, POTTEN_PRODUCT_PATH, ROBOROCK_PRODUCT_PATH, identity, visible_nodes
-from scripts.wishlist_media import DATART, FLAMARO, POTTEN, ROBOROCK
+from scripts.wishlist_media import DATART, FABINI, FLAMARO, POTTEN, ROBOROCK
 from scripts.wishlist_protocol import decode
 
 KULINA = "www.kulina.cz"
 SHOPTET = frozenset({"www.momenti.cz", "www.ifantazie.cz"})
-SHOPIFY = frozenset({"www.fabini.cz", ROBOROCK})
+SHOPIFY = frozenset({FABINI, ROBOROCK})
 CATALOGS = SHOPTET | SHOPIFY | {DATART, FLAMARO, KULINA, POTTEN}
 CATALOG_QUERY = re.compile(r"[^\W_][\w -]{1,95}", re.UNICODE)
 MAX_RESULTS = 3
@@ -45,7 +45,7 @@ def product_link(shop, value):
     if shop not in SHOPIFY or not path.startswith("/products/"):
         return None
     params = [(key, value) for key, value in query if key not in TRACKING
-              and not (shop == ROBOROCK and key.lower().startswith("utm_"))]
+              and not key.lower().startswith("utm_")]
     if params and (len(params) != 1 or params[0][0] != "variant" or not re.fullmatch(r"[1-9][0-9]{0,19}", params[0][1])):
         return None
     return f"https://{shop}{path}" + ("?" + urlencode(params) if params else "")

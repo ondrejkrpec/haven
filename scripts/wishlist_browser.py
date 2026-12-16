@@ -15,12 +15,12 @@ import time
 from urllib.parse import urlsplit
 
 from scripts.wishlist_alza import public_offer
-from scripts.wishlist_collection import JOB_KEYS, ROBOROCK_ADAPTER, VILGAIN_ADAPTER, validate_result
-from scripts.wishlist_discovery import MAX_BYTES as MAX_CATALOG_BYTES, MAX_RESULTS, links, product_link, shopify_search_path
-from scripts.wishlist_egress import ALZA_HOSTS, ROBOROCK_HOSTS, VILGAIN_HOSTS, VILGAIN_VERIFICATION_HOST, tunnel
+from scripts.wishlist_collection import ADAPTERS, FABINI_ADAPTER, JOB_KEYS, ROBOROCK_ADAPTER, VILGAIN_ADAPTER, validate_result
+from scripts.wishlist_discovery import MAX_BYTES as MAX_CATALOG_BYTES, MAX_RESULTS, SHOPIFY, links, product_link, shopify_search_path
+from scripts.wishlist_egress import ALZA_HOSTS, VILGAIN_HOSTS, VILGAIN_VERIFICATION_HOST, tunnel
 from scripts.wishlist_extract import MAX_BYTES, extract, identity
 from scripts.wishlist_fetch import failure, offer_result, retry_delay
-from scripts.wishlist_media import ROBOROCK
+from scripts.wishlist_media import FABINI, ROBOROCK
 from scripts.wishlist_protocol import MAX_FRAME, close_writer, decode, peer_uid
 from scripts.wishlist_process import clean_managed_group, descendants, kill_snapshot, managed_group, process_start
 from scripts.wishlist_socket import PeerServer, socket_path
@@ -34,16 +34,18 @@ def validate_admission(request):
             or type(request.get("protocol_version")) is not int or request["protocol_version"] != 1):
         raise ValueError("browser_request")
     operation = request.get("operation")
-    if operation == "browser.catalog" and set(request) == {"protocol_version", "operation", "query"}:
+    if operation == "browser.catalog" and set(request) == {"protocol_version", "operation", "shop", "query"}:
         shopify_search_path(request["query"])
-        return ROBOROCK
+        if not isinstance(request["shop"], str) or request["shop"] not in SHOPIFY:
+            raise ValueError("browser_destination")
+        return request["shop"]
     url = request.get("url")
     if not isinstance(url, str) or not 1 <= len(url) <= 4096:
         raise ValueError("browser_request")
     keys = {"protocol_version", "operation", "url"}
     if operation == "browser.preview" and set(request) == keys:
         shop = urlsplit(url).hostname
-        if shop not in (wishlist_vilgain.SHOP, ROBOROCK):
+        if shop != wishlist_vilgain.SHOP and shop not in SHOPIFY:
             raise ValueError("browser_destination")
     elif operation == "browser.fetch" and set(request) == keys | {"job"}:
         job = request["job"]
@@ -51,7 +53,7 @@ def validate_admission(request):
                 or hashlib.sha256(url.encode()).hexdigest() != job["url_sha256"]):
             raise ValueError("browser_request")
         shop = {"alza-public-price-v1": "www.alza.cz", VILGAIN_ADAPTER: wishlist_vilgain.SHOP,
-                ROBOROCK_ADAPTER: ROBOROCK}.get(job["adapter"])
+                ROBOROCK_ADAPTER: ROBOROCK, FABINI_ADAPTER: FABINI}.get(job["adapter"])
     else:
         raise ValueError("browser_request")
     parsed = urlsplit(url)
@@ -61,7 +63,7 @@ def validate_admission(request):
         raise ValueError("browser_destination")
     if shop == wishlist_vilgain.SHOP:
         wishlist_vilgain.product_path(url)
-    elif shop == ROBOROCK:
+    elif shop in SHOPIFY:
         canonical = product_link(shop, url)
         if canonical is None or identity(canonical) != identity(url):
             raise ValueError("browser_destination")
@@ -85,14 +87,14 @@ def validate_browser_result(result, request):
                 or type(result["retry_after"]) is not int or not 0 <= result["retry_after"] <= 31536000
                 or (urls is not None and (result["http_status"] != 200 or not isinstance(urls, list)
                                           or len(urls) > MAX_RESULTS
-                                          or any(not product_link(ROBOROCK, url) for url in urls)))):
+                                          or any(not product_link(request["shop"], url) for url in urls)))):
             raise ValueError("browser_catalog")
         return
     preview = request["operation"] == "browser.preview"
     validate_result({key: value for key, value in result.items() if not (preview and key == "variant_url")},
                     shop=urlsplit(request["url"]).hostname)
     if preview and "variant_url" in result:
-        if urlsplit(request["url"]).hostname == ROBOROCK:
+        if urlsplit(request["url"]).hostname in SHOPIFY:
             host, path, query = identity(request["url"])
             variant = product_link(host, result["variant_url"])
             if (result["status"] != "ok" or query or variant is None
@@ -145,10 +147,10 @@ async def render(config, admission):
     vilgain = shop == wishlist_vilgain.SHOP
     preview = admission["operation"] == "browser.preview"
     catalog = admission["operation"] == "browser.catalog"
-    roborock = shop == ROBOROCK
-    hosts = ROBOROCK_HOSTS if roborock else VILGAIN_HOSTS if vilgain else ALZA_HOSTS
+    shopify = shop in SHOPIFY
+    hosts = {shop} if shopify else VILGAIN_HOSTS if vilgain else ALZA_HOSTS
     url = f"https://{shop}" + shopify_search_path(admission["query"]) if catalog else admission["url"]
-    if roborock and not catalog:
+    if shopify and not catalog:
         url = product_link(shop, url)
     tasks = set()
 
@@ -164,7 +166,7 @@ async def render(config, admission):
     display_process = None
     display_reader = None
     try:
-        async with asyncio.timeout(12 if roborock else 25 if preview else 60), AsyncExitStack() as stack:
+        async with asyncio.timeout(12 if shopify else 25 if preview else 60), AsyncExitStack() as stack:
             temporary = stack.enter_context(tempfile.TemporaryDirectory(prefix="haven-browser-"))
             root = Path(temporary)
             for name in ("home", "cache", "tmp"):
@@ -211,7 +213,7 @@ async def render(config, admission):
                     proxy={"server": "http://127.0.0.1:" + str(proxy.sockets[0].getsockname()[1]), "bypass": "<-loopback>"})
                 try:
                     context = await browser.new_context(accept_downloads=False, service_workers="block",
-                                                        java_script_enabled=not roborock)
+                                                        java_script_enabled=not shopify)
                     async def block_websocket(route):
                         await route.close()
                     await context.route_web_socket("**/*", block_websocket)
@@ -225,7 +227,7 @@ async def render(config, admission):
                             and parsed.username is None and parsed.password is None)
                         if request.is_navigation_request() and request.frame == page.main_frame:
                             allowed = allowed and request.method == "GET" and identity(request.url) == target
-                        elif roborock:
+                        elif shopify:
                             allowed = False
                         elif parsed.hostname == VILGAIN_VERIFICATION_HOST:
                             allowed = allowed and request.method in ("GET", "HEAD", "POST") and request.resource_type in (
@@ -238,8 +240,8 @@ async def render(config, admission):
                             await route.abort()
 
                     await context.route("**/*", route_request)
-                    if roborock:
-                        return await read_roborock(page, url, preview=preview, catalog=catalog)
+                    if shopify:
+                        return await read_shopify(page, shop, url, preview=preview, catalog=catalog)
                     if vilgain:
                         return await render_vilgain(page, url, preview=preview)
                     response = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
@@ -276,7 +278,7 @@ async def render(config, admission):
                 await display_process.wait()
 
 
-async def read_roborock(page, url, *, preview, catalog):
+async def read_shopify(page, shop, url, *, preview, catalog):
     response = await page.goto(url, wait_until="commit", timeout=8000)
     status = response.status if response is not None else None
     headers = response.headers if response is not None else {}
@@ -288,7 +290,7 @@ async def read_roborock(page, url, *, preview, catalog):
         if same_document and status == 200 and not retry and media == "application/json":
             body = await response.body()
             if len(body) <= MAX_CATALOG_BYTES:
-                result["urls"] = links(ROBOROCK, body, "")
+                result["urls"] = links(shop, body, "")
         return result
     if response is not None and not same_document:
         return failure("redirect_denied")
@@ -301,8 +303,8 @@ async def read_roborock(page, url, *, preview, catalog):
     body = await response.body()
     if len(body) > MAX_BYTES:
         return failure("document_limit", http_status=status)
-    candidate = extract(body, url, identify=True)
-    return offer_result(candidate, ROBOROCK_ADAPTER, ROBOROCK, preview=preview, identify=True)
+    candidate = extract(body, url, resolve_fabini_variant=shop == FABINI, identify=True)
+    return offer_result(candidate, ADAPTERS[shop], shop, preview=preview, identify=True)
 
 
 async def render_vilgain(page, url, *, preview):
@@ -350,7 +352,7 @@ class BrowserServer(PeerServer):
         self.config, self.config_path = config, config_path
         self.deadline = 75  # Fixed browser-only budget; normal W2/W5 deadlines remain unchanged.
         self.busy = False
-        self.roborock_retry_until = 0
+        self.retry_until = {}
 
     def allows_peer(self, uid):
         return super().allows_peer(uid) or uid == self.config.get("preview_uid")
@@ -363,8 +365,8 @@ class BrowserServer(PeerServer):
 
     async def respond(self, request):
         shop = validate_admission(request)
-        if shop == ROBOROCK and self.roborock_retry_until > time.monotonic():
-            retry = int(self.roborock_retry_until - time.monotonic()) + 1
+        if (remaining := self.retry_until.get(shop, 0) - time.monotonic()) > 0:
+            retry = int(remaining) + 1
             return browser_failure(request, "source_http_error", retry_after=retry)
         if self.busy:
             return browser_failure(request, "network_failed")
@@ -391,8 +393,8 @@ class BrowserServer(PeerServer):
                 return browser_failure(request, "network_failed")
             result = decode(output)
             validate_browser_result(result, request)
-            if shop == ROBOROCK and (delay := result["retry_after"] or (60 if result["http_status"] == 429 else 0)):
-                self.roborock_retry_until = time.monotonic() + delay
+            if shop in SHOPIFY and (delay := result["retry_after"] or (60 if result["http_status"] == 429 else 0)):
+                self.retry_until[shop] = time.monotonic() + delay
             return result
         except TimeoutError:
             return browser_failure(request, "fetch_timeout")
