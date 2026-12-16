@@ -11,7 +11,8 @@ from scripts import wishlist_alza_history as alza_history
 from scripts import wishlist_price_watch as price_watch
 from scripts.wishlist_discovery import CATALOGS
 from scripts.wishlist_domain import canonical, digest, instant, stamp
-from scripts.wishlist_extract import AVAILABILITY, amount, gtin_key
+from scripts.wishlist_extract import AVAILABILITY, gtin_key
+from scripts.wishlist_money import valid_price
 from scripts.wishlist_media import DATART, FLAMARO, POTTEN, ROBOROCK, image_url
 
 DAY = 86400
@@ -71,8 +72,7 @@ def validate_result(result, *, shop=None):
     if result["reason"] == "source_out_of_stock":
         if offer["price"] is not None or offer["currency"] is not None or offer["availability"] != "out_of_stock":
             raise ValueError("collection_availability")
-    elif (not isinstance(offer["price"], str) or not 1 <= len(offer["price"]) <= 12
-          or amount(offer["price"]) != offer["price"] or offer["currency"] != "CZK"):
+    elif not valid_price(offer["price"], offer["currency"]):
         raise ValueError("collection_price")
     if has_history:
         alza_history.validate_series(result["history"])
@@ -84,7 +84,7 @@ def validate_result(result, *, shop=None):
 def pinned_variant(db, offer_id):
     # A catalog history ID verifies the requested URL independently of a merchant SKU.
     previous = db.execute("""SELECT a.sku, a.currency, a.adapter, o.shop_host
-        FROM observations a JOIN offers o ON o.offer_id=a.offer_id WHERE a.offer_id=? AND a.adapter<>?
+        FROM observations a JOIN offers o ON o.offer_id=a.offer_id WHERE a.offer_id=? AND a.adapter<>? AND valid_price(a.price,a.currency)
         ORDER BY a.sequence DESC LIMIT 1""", (offer_id, alza_history.ADAPTER)).fetchone()
     saved = db.execute("SELECT value FROM metadata WHERE key=?", ("collection_availability:" + offer_id,)).fetchone()
     availability = json.loads(saved[0]) if saved else {}
@@ -323,7 +323,8 @@ class Collection:
         attempts = series.get("retries", 0) if series.get("generation") == generation else 0
         if manual:
             if status in ("blocked", "failed"):
-                return offer["collection_status"], offer["next_collection_at"]
+                # Keep an automatic retry pending without spending its budget.
+                return ("pending" if offer["collection_status"] == "pending" else status), offer["next_collection_at"]
             if not attempts:
                 return status, offer["next_collection_at"]
         if status in ("blocked", "failed"):

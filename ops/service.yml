@@ -202,7 +202,7 @@
                     group: haven
                     mode: '0640'
                   loop: [wishlist_contract, wishlist_domain, wishlist_ingress, wishlist_interpreter,
-                         wishlist_language, wishlist_language_contract, wishlist_model, wishlist_protocol,
+                         wishlist_language, wishlist_language_contract, wishlist_model, wishlist_money, wishlist_protocol,
                          wishlist_service, wishlist_socket, wishlist_store, wishlist_telegram, wishlist_dependencies]
                   notify: Restart Haven
 

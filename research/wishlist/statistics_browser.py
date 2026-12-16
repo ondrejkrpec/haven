@@ -9,6 +9,7 @@ import asyncio
 from base64 import b64decode
 from datetime import datetime, timedelta, timezone
 import json
+import re
 from pathlib import Path
 import shutil
 import ssl
@@ -42,7 +43,7 @@ async def fixture_offer(payload, *, identify=False, **_):
     if identify and (primary or payload["url"] == "https://www.ifantazie.cz/synthetic-discovery/"):
         return {"status": "ok", "http_status": 200, "retry_after": 0, "gtin": "0000000000017",
                 "offer": {"name": "Testovací konvice", "sku": "EXAMPLE-1" if primary else "ALT-1",
-                          "price": "750.00" if primary else "725.00", "availability": "in_stock"}}
+                          "price": "750.00" if primary else "725.00", "currency": "CZK", "availability": "in_stock"}}
     if payload["url"].endswith("?dwvar_TOP100_Z_COL_INTU=123A"):
         return {"status": "failed", "http_status": 200, "retry_after": 0, "reason": "offer_unverified",
                 "variants": [{"size": "M", "url": "https://www.intimissimi.com/cz/product/synthetic-TOP100+++123AM.html"}]}
@@ -236,9 +237,20 @@ def main():
                                         category_endpoint={}, image_fetcher=fixture_image, catalog_fetcher=fixture_catalog)
                 preview.category_for = fixture_category
                 preview.query_for = fixture_discovery_query
+                def transport(config, request):
+                    response = application.handle(request)
+                    if request["operation"] == "web.refresh" and response["committed"]:
+                        collection = Collection(domain)
+                        claim = collection.handle({"protocol_version": 1, "operation": "collection.claim", "claim_id": uuid4().hex})
+                        failure = {"status": "failed", "reason": "network_failed", "http_status": None, "retry_after": 0}
+                        completed = collection.handle({"protocol_version": 1, "operation": "collection.complete",
+                                                       "job": claim["job"], "result": failure})
+                        assert completed["code"] == "ok", completed
+                    return response
+
                 with patch("scripts.wishlist_web_gateway.ROOT", assets):
                     gateway = Application({"origin": origin, "owner_login": "owner@example.com", "preview": {}},
-                                          transport=lambda config, request: application.handle(request),
+                                          transport=transport,
                                           preview_transport=lambda config, request, **_: asyncio.run(preview.respond(request)))
 
                 def mounted(environ, start):
@@ -868,7 +880,34 @@ def main():
                     expect(page.get_by_text("Čeká na další ověření ceny a dostupnosti.")).to_be_visible()
                     expect(page.locator(".detail-price small")).to_have_text("Poslední známá cena")
                     expect(page.locator("svg.chart")).to_be_visible()
+                    expect(page.locator(".offer-price").first).to_contain_text(page.locator(".detail-price time").inner_text())
+                    page.clock.run_for(2100)
+                    expect(page.locator('#detail-announcement')).to_contain_text("bez ověřené ceny")
+                    expect(page.locator(".product-signals .price-change")).to_have_count(0)
+                    expect(page.locator(".product-signals .stock")).to_contain_text("Poslední stav")
                     page.keyboard.press("Escape")
+                    expect(kettle_row.locator(".price-change")).to_have_count(0)
+                    # The restored kettle has an automatic check pending. The pan
+                    # still has a successful result when its manual check fails.
+                    page.get_by_role("link", name="Testovací pánev", exact=True).click()
+                    expect(page.locator(".detail-price small")).to_have_text("Aktuální cena")
+                    page.get_by_role("button", name="Zkontrolovat cenu", exact=True).click()
+                    expect(page.locator("#detail-announcement")).to_contain_text("bez ověřené ceny")
+                    expect(page.locator(".detail-status.warning")).to_be_visible()
+                    expect(page.get_by_text("Čeká na další ověření ceny a dostupnosti.")).not_to_be_visible()
+                    expect(page.locator(".detail-price small")).to_have_text("Poslední známá cena")
+                    expect(page.locator(".detail-price strong")).to_contain_text("1 250")
+                    price_date = page.locator(".detail-price time").inner_text()
+                    assert price_date and price_date != "Zatím neověřeno"
+                    expect(page.locator(".product-signals .stock")).to_contain_text("Poslední stav")
+                    expect(page.locator(".watch-current")).to_contain_text("Zatím neověřena")
+                    page.locator("#detail-title").evaluate("el => el.scrollIntoView()")
+                    page.screenshot(path=str(args.output / "wishlist-failed-check.png"), animations="disabled")
+                    page.keyboard.press("Escape")
+                    pan_row = page.locator(".product-row").filter(has_text="Testovací pánev")
+                    expect(pan_row.locator(".product-price")).to_contain_text(price_date)
+                    expect(pan_row.locator(".item-title")).to_have_accessible_name(re.compile("Kontrola ceny se nepodařila"))
+                    pan_row.screenshot(path=str(args.output / "wishlist-failed-row.png"), animations="disabled")
                     assert operations.count("web.add") == 2
                     assert "web.statistics" not in operations
                     assert not errors, errors

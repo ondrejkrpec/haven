@@ -1,52 +1,42 @@
 """Verified price crossings and a durable, single-owner notification queue."""
 
 from datetime import timedelta
-from decimal import Decimal
 import json
 import re
 import sqlite3
 from uuid import uuid4
 
-from scripts.wishlist_domain import instant, stamp
+from scripts.wishlist_domain import UNAVAILABLE_STOCK, instant, offer_state, stamp
+from scripts.wishlist_money import MAX_CENTS, cents
 
-MAX_CENTS = 9999999999
 PAGE_SIZE = 20
-UNAVAILABLE_STOCK = ("out_of_stock", "discontinued")
 AVAILABLE_STOCK = ("in_stock", "limited")
 ALERT_FIELDS = "id,entry_id,observed_at,label,shop,price_cents,target_cents,previous_price_cents"
 
 
-def cents(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,8}(?:[.,][0-9]{1,2})?", value):
-        raise ValueError("price")
-    return int(Decimal(value.replace(",", ".")) * 100)
-
-
 def offers(db, owner, entry_id, active, now):
     """Share the verified current price with the item detail and the watcher."""
-    for row in db.execute("""SELECT o.offer_id, o.url, o.is_primary, o.collection_status, o.next_collection_at,
-        o.last_attempt_at, p.observed_at, p.price, p.availability, m.value AS stock
+    for row in db.execute("""SELECT o.offer_id, o.url, o.is_primary, o.collection_status, o.collection_reason, o.next_collection_at,
+        o.last_attempt_at, p.observed_at, p.price, p.availability, m.value AS stock,
+        p.sequence=(SELECT max(sequence) FROM observations WHERE offer_id=o.offer_id) AS is_latest
         FROM offers o
-        LEFT JOIN observations p ON p.sequence=(SELECT MAX(sequence) FROM observations WHERE offer_id=o.offer_id)
+        LEFT JOIN observations p ON p.sequence=(SELECT MAX(sequence) FROM observations WHERE offer_id=o.offer_id
+            AND valid_price(price,currency))
         LEFT JOIN metadata m ON m.key='collection_availability:' || o.offer_id
         WHERE o.entry_id=? AND o.owner_id=? AND o.disabled_at IS NULL
         ORDER BY o.is_primary DESC, o.offer_id""", (entry_id, owner)):
         stock = json.loads(row["stock"]) if row["stock"] else {}
-        checked_at = stock.get("checked_at")
-        if row["observed_at"] and (not checked_at or instant(row["observed_at"]) > instant(checked_at)):
-            checked_at, stock = row["observed_at"], {"availability": row["availability"]}
-        availability = stock.get("availability", "unknown")
-        status = row["collection_status"]
-        if active and row["next_collection_at"] and instant(row["next_collection_at"]) + timedelta(hours=1) < now:
-            status = "stale"
+        state = offer_state(row, row if row["observed_at"] else None, stock, active, now)
+        status = state["collection_status"]
+        latest = state["latest_availability"] or {}
+        availability = latest.get("availability", "unknown")
         last_price = cents(row["price"]) if row["price"] is not None else None
-        verified = active and status == "ok" and checked_at is not None and checked_at == row["last_attempt_at"]
-        current_price = last_price if (verified and row["observed_at"] == row["last_attempt_at"]
-                                       and availability not in UNAVAILABLE_STOCK) else None
+        current_price = state["current_price_cents"]
         conclusive = (current_price is not None or status == "unsupported"
-                      or verified and availability in UNAVAILABLE_STOCK)
+                      or active and status == "ok" and availability in UNAVAILABLE_STOCK)
         yield ({"id": row["offer_id"], "url": row["url"], "primary": bool(row["is_primary"]),
-                "status": status, "availability": availability, "checked_at": checked_at,
+                "status": status, "availability": availability, "checked_at": latest.get("checked_at"),
+                "last_price_at": row["observed_at"],
                 "last_price_cents": last_price, "current_price_cents": current_price}, conclusive)
 
 
@@ -94,7 +84,7 @@ def observe(db, shop, candidate, now):
     if price is None or price > limit or (muted and instant(muted) > now):
         return
     # Collection just inserted the triggering price for this exact offer.
-    previous = db.execute("""SELECT price FROM observations WHERE offer_id=?
+    previous = db.execute("""SELECT price FROM observations WHERE offer_id=? AND valid_price(price,currency)
         ORDER BY sequence DESC LIMIT 1 OFFSET 1""", (shop["offer_id"],)).fetchone()
     at = stamp(now)
     db.execute("""INSERT INTO price_alerts (owner_id,entry_id,observed_at,label,shop,price_cents,target_cents,
