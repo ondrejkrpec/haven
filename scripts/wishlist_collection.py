@@ -13,7 +13,7 @@ from scripts.wishlist_discovery import CATALOGS
 from scripts.wishlist_domain import canonical, digest, instant, stamp
 from scripts.wishlist_extract import AVAILABILITY, gtin_key
 from scripts.wishlist_money import valid_price
-from scripts.wishlist_media import DATART, FLAMARO, POTTEN, ROBOROCK, image_url
+from scripts.wishlist_media import DATART, FABINI, FLAMARO, POTTEN, ROBOROCK, image_url
 
 DAY = 86400
 RETRY_LIMIT = 3
@@ -21,13 +21,14 @@ DEFAULT_RETRY_DELAY = 15 * 60
 MANUAL_PREFIX = "collection_manual:"
 RETRY_PREFIX = "collection_retry:"
 LEASE = 120
+FABINI_ADAPTER = "fabini-jsonld-v1"
 ROBOROCK_ADAPTER = "roborock-cz-shopify-v1"
 VILGAIN_ADAPTER = "vilgain-jsonld-v1"
 KULINA_ADAPTER = "kulina-heureka-feed-v1"
 POTTEN_ADAPTER = "potten-pannen-jsonld-v1"
 DATART_ADAPTER = "datart-jsonld-v1"
 FLAMARO_ADAPTER = "flamaro-jsonld-v1"
-ADAPTERS = {"www.momenti.cz": "momenti-microdata-v1", "www.fabini.cz": "fabini-jsonld-v1",
+ADAPTERS = {"www.momenti.cz": "momenti-microdata-v1", FABINI: FABINI_ADAPTER,
             "www.ifantazie.cz": "ifantazie-microdata-v1", "www.alza.cz": "alza-public-price-v1",
             "www.intimissimi.com": "intimissimi-public-price-v1", ROBOROCK: ROBOROCK_ADAPTER,
             "vilgain.cz": VILGAIN_ADAPTER, "www.kulina.cz": KULINA_ADAPTER, POTTEN: POTTEN_ADAPTER,

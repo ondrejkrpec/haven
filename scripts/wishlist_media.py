@@ -8,13 +8,14 @@ from urllib.parse import unquote, urljoin, urlsplit
 POTTEN = "www.pottenpannen.cz"
 DATART = "www.datart.cz"
 FLAMARO = "www.flamaro.cz"
+FABINI = "www.fabini.cz"
 ROBOROCK = "roborock.cz"
 
 # Add a CDN only for its corresponding merchant. Unlisted sources use a placeholder.
 IMAGE_HOSTS = {
     "www.alza.cz": {"image.alza.cz"},
     "www.momenti.cz": {"www.momenti.cz", "cdn.myshoptet.com"},
-    "www.fabini.cz": {"www.fabini.cz", "cdn.shopify.com"},
+    FABINI: {FABINI, "cdn.shopify.com"},
     "www.ifantazie.cz": {"www.ifantazie.cz", "cdn.myshoptet.com"},
     "www.intimissimi.com": {"www.intimissimi.com", "static.intimissimi.com", "static.calzedonia.com"},
     ROBOROCK: {ROBOROCK},
