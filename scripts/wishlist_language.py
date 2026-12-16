@@ -6,7 +6,7 @@ import re
 import sqlite3
 from uuid import uuid4
 
-from scripts.wishlist_domain import canonical, classification, digest, stamp
+from scripts.wishlist_domain import canonical, classification, digest, instant, stamp
 from scripts.wishlist_language_contract import QUESTIONS, resolve_target, validate_decision
 from scripts.wishlist_telegram import _reply_text, source_text, validate_event
 
@@ -74,7 +74,7 @@ class LanguageFlow:
             reply = (prefixes.get(operation, "") if result["committed"] else "") + self.questions[reason]
             reply += "\n" + source_text(entry)
         else:
-            reply = _reply_text(result, operation, arguments)
+            reply = _reply_text(result, operation, arguments, zone=self.domain.zone, now=self.domain.clock())
             if entry and result["committed"]:
                 label = (entry["label"] or entry["shop_host"])[:100]
                 verbs = {"wishlist.add": f"Přidala jsem do wishlistu: {label}.",
@@ -86,7 +86,8 @@ class LanguageFlow:
                          "wishlist.restore": f"Vrátila jsem položku do wishlistu: {label}."}
                 reply = verbs.get(operation, reply)
                 reply += "\n" + source_text(entry)
-                if entry.get("notifications_muted_until") and entry["state"] != "removed":
+                if (entry.get("notifications_muted_until") and entry["state"] != "removed"
+                        and instant(entry["notifications_muted_until"]) > self.domain.clock()):
                     reply += " Upozornění jsou pozastavená, ceny se dál sbírají."
                 if entry["paused_until"] and entry["state"] != "removed":
                     reply += " Pozastaveno do " + entry["paused_until"] + "."

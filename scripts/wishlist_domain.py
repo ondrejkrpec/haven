@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 from scripts.wishlist_contract import REQUEST_VALIDATOR
 from scripts.wishlist_store import Store
+from scripts.wishlist_money import cents, valid_price
 
 
 def canonical(value):
@@ -105,6 +106,36 @@ def source_host(url):
     return host
 
 
+UNAVAILABLE_STOCK = ("out_of_stock", "discontinued")
+
+
+def offer_state(offer, observation, stock, active, now):
+    """Project the last evidence independently from the next scheduled check."""
+    status, reason = offer["collection_status"], offer["collection_reason"]
+    attempted = offer["last_attempt_at"]
+    observed = observation["observed_at"] if observation else None
+    if observed and (not stock or instant(observed) > instant(stock["checked_at"])):
+        stock = {"availability": observation["availability"], "checked_at": observed}
+    checked = stock.get("checked_at")
+    unavailable = stock.get("availability") in UNAVAILABLE_STOCK
+    if active and offer["next_collection_at"] and instant(offer["next_collection_at"]) + timedelta(hours=1) < now:
+        status, reason = "stale", "schedule_overdue"
+    elif status == "ok":
+        # Old manual failures retained 'ok'. An invalid latest observation
+        # must not promote the preceding valid price to a fresh quote either.
+        if reason not in (None, "structured_offer_candidate", "source_out_of_stock"):
+            status = "failed"
+        elif (not attempted or checked != attempted
+              or (reason != "source_out_of_stock" and (observed != attempted or not observation["is_latest"]))):
+            status, reason = "failed", "offer_unverified"
+    current = (active and status == "ok" and not unavailable and observed == attempted
+               and reason != "source_out_of_stock")
+    return {"collection_status": status, "collection_reason": reason,
+            "latest_availability": {"availability": stock["availability"], "checked_at": checked} if checked else None,
+            "current_price_cents": cents(observation["price"]) if current else None,
+            **({"stock_change": stock["change"]} if stock.get("change") and active and status == "ok" else {})}
+
+
 class Wishlist:
     def __init__(self, path, *, bot_id, owner_id, timezone="Europe/Prague", clock=None, web_enabled=False):
         if not re.fullmatch(r"[1-9][0-9]{0,15}", owner_id) or not bot_id or len(bot_id) > 100:
@@ -113,6 +144,7 @@ class Wishlist:
         self.zone = ZoneInfo(timezone)
         self.clock = clock or (lambda: datetime.now(UTC))
         self.store = Store(path, bot_id=bot_id, owner_id=owner_id, timezone=timezone)
+        self.store.db.create_function("valid_price", 2, valid_price, deterministic=True)
         self.web_enabled = web_enabled or self.store.db.execute(
             "SELECT 1 FROM metadata WHERE key='web_features_enabled'").fetchone() is not None
         if web_enabled:
@@ -188,35 +220,23 @@ class Wishlist:
             return None
         observation = None
         if "next_collection_at" in row.keys():
-            observation = db.execute("""SELECT observed_at, price, currency, availability, conditions_verification
-                FROM observations WHERE offer_id=? ORDER BY sequence DESC LIMIT 1""", (row["offer_id"],)).fetchone()
+            observation = db.execute("""SELECT observed_at, price, currency, availability, conditions_verification,
+                sequence=(SELECT max(sequence) FROM observations WHERE offer_id=?1) AS is_latest
+                FROM observations WHERE offer_id=?1 AND valid_price(price,currency)
+                ORDER BY sequence DESC LIMIT 1""", (row["offer_id"],)).fetchone()
         record = {"next_collection_at": "", "last_attempt_at": None, "collection_reason": None,
                   "last_http_status": None, "removed_at": None,
                   **{key: row[key] for key in row.keys() if key not in ("sequence", "owner_id", "is_primary", "disabled_at")}}
-        overdue = (record["state"] == "active" and record["removed_at"] is None and record["next_collection_at"]
-                   and instant(record["next_collection_at"]) + timedelta(hours=1) < self.clock())
         availability_row = db.execute("SELECT value FROM metadata WHERE key=?",
                                       ("collection_availability:" + row["offer_id"],)).fetchone()
-        availability = None
-        stock_change = image_url = None
-        if availability_row:
-            saved = json.loads(availability_row[0])
-            availability = {key: saved[key] for key in ("availability", "checked_at")}
-            stock_change = saved.get("change")
-            image_url = saved.get("image_url")
-        # A legacy writer may add a price without updating the new metadata.
-        if observation and (availability is None or instant(observation["observed_at"]) > instant(availability["checked_at"])):
-            availability = {"availability": observation["availability"], "checked_at": observation["observed_at"]}
-            stock_change = None
-        return {**record,
+        stock = json.loads(availability_row[0]) if availability_row else {}
+        state = "removed" if record["removed_at"] else record["state"]
+        return {**record, **offer_state(record, observation, stock, state == "active", self.clock()),
                 **({"web_mode": True} if self.web_enabled else {}),
-                "state": "removed" if record["removed_at"] else record["state"],
-                "collection_status": "stale" if overdue else record["collection_status"],
-                "collection_reason": "schedule_overdue" if overdue else record["collection_reason"],
-                "latest_observation": dict(observation) if observation else None,
-                "latest_availability": availability,
-                **({"stock_change": stock_change} if stock_change else {}),
-                **({"image_url": image_url} if image_url else {}),
+                "state": state,
+                "latest_observation": ({key: observation[key] for key in observation.keys() if key != "is_latest"}
+                                       if observation else None),
+                **({"image_url": stock["image_url"]} if stock.get("image_url") else {}),
                 "reference": f"#{row['sequence']}"}
 
     def _result(self, db, request_id, entry_id, *, committed):
@@ -262,7 +282,7 @@ class Wishlist:
             if db.execute("PRAGMA user_version").fetchone()[0] >= 5:
                 result["data"]["observations"] = [dict(row) for row in db.execute(
                     """SELECT observed_at, price, currency, availability, conditions_verification FROM observations
-                    WHERE offer_id=? ORDER BY sequence DESC LIMIT 10""", (entry["offer_id"],))]
+                    WHERE offer_id=? AND valid_price(price,currency) ORDER BY sequence DESC LIMIT 10""", (entry["offer_id"],))]
             return result
         if entry["version"] != args["expected_version"]:
             return reply("conflict")

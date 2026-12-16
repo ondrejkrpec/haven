@@ -3,7 +3,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 import re
 
-from scripts.wishlist_extract import Document, ExtractionError, extract
+from scripts.wishlist_extract import Document, ExtractionError, amount, extract
 
 
 def descendants(node):
@@ -43,4 +43,4 @@ def public_offer(html, url):
     expected = structured.quantize(Decimal("1"), rounding=ROUND_HALF_UP) if match[2] == "-" else structured
     if visible <= 0 or visible != expected:
         raise ExtractionError("offer_unverified")
-    return {**result["offer"], "price": format(visible, ".2f")}
+    return {**result["offer"], "price": amount(format(visible, ".2f"))}

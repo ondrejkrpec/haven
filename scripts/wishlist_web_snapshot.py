@@ -11,7 +11,7 @@ MODULES = ("wishlist_store", "wishlist_domain", "wishlist_contract", "wishlist_p
            "wishlist_service", "wishlist_web_domain", "wishlist_offer_search", "wishlist_web_gateway", "wishlist_dependencies",
            "wishlist_operations", "wishlist_observability", "wishlist_language", "wishlist_language_contract",
            "wishlist_model", "wishlist_telegram", "wishlist_collection", "wishlist_discovery", "wishlist_extract",
-           "wishlist_price_watch", "wishlist_media", "wishlist_alza_history")
+           "wishlist_price_watch", "wishlist_media", "wishlist_money", "wishlist_alza_history")
 FILES = (
     *(f"{root}/scripts/{module}.py" for root in ("/opt/haven-wishlist", "/var/lib/haven/haven-tools") for module in MODULES),
     "/var/lib/haven/haven-tools/scripts/wishlist_notify.py",
@@ -28,7 +28,7 @@ FILES = (
     *(f"/opt/haven-wishlist-browser/app/scripts/{module}.py" for module in
       ("wishlist_alza", "wishlist_alza_history", "wishlist_browser", "wishlist_collection", "wishlist_contract",
        "wishlist_discovery", "wishlist_domain", "wishlist_egress", "wishlist_extract", "wishlist_fetch",
-       "wishlist_intimissimi", "wishlist_media", "wishlist_offer_search", "wishlist_price_watch", "wishlist_process",
+       "wishlist_intimissimi", "wishlist_media", "wishlist_money", "wishlist_offer_search", "wishlist_price_watch", "wishlist_process",
        "wishlist_protocol", "wishlist_socket", "wishlist_store", "wishlist_vilgain", "wishlist_web_domain")),
     *(f"/etc/systemd/system/{name}" for name in (
         "haven-wishlist.service", "haven-wishlist-web.service", "haven-wishlist-web.socket",

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createEntry, priceStats, priceHistory, offerComparison, comparison, parseMoney, endOfDay, recordPurchase,
   correctPurchase, voidPurchase, removeEntry, restoreEntry, resumeNotifications,
   remainingDays, visibleEntries, updateEntry, purchaseStatistics, statisticsPeriod,
-  shiftStatisticsDate, money, overviewSignals} from '../web/wishlist/model.mjs';
+  shiftStatisticsDate, money, signals, overviewSignals} from '../web/wishlist/model.mjs';
 
 const now = '2026-11-18T12:00:00.000Z';
 function entry(mode = 'once') {
@@ -28,13 +28,13 @@ test('overview price and filters use the same verified offer', () => {
   assert.equal(known.source.url, e.url);
 });
 test('first observed price immediately establishes the average and minimum', () => {
-  const e = entry(); e.observations.push({at:now,cents:80000});
+  const e = entry(); e.collection='ok'; e.observations.push({at:now,cents:80000});
   const stats = priceStats(e,now);
   assert.equal(stats.average,80000); assert.equal(stats.minimum,80000); assert.equal(stats.saving,0);
   assert.equal(comparison(stats),'Na průměru');
 });
 test('calendar days have equal weight and missing dates add no invented price', () => {
-  const e = entry();e.observations=[
+  const e = entry();e.collection="ok";e.observations=[
     {at:'2026-11-16T08:00:00.000Z',cents:10000},
     {at:'2026-11-16T16:00:00.000Z',cents:20000},
     {at:now,cents:30000},
@@ -83,13 +83,47 @@ test('Prague days end correctly in winter, summer and at clock changes', () => {
   assert.equal(endOfDay('2026-10-25'),'2026-10-25T22:59:59.999Z');
 });
 test('unavailable stock hides current price while retaining priced history', () => {
-  const e=entry();e.observations=[{at:now,cents:80000}];e.availability='out_of_stock';
+  const e=entry();e.collection='ok';e.observations=[{at:now,cents:80000}];e.availability='out_of_stock';
   const stats=priceStats(e,now);assert.equal(stats.current,null);assert.equal(stats.saving,null);
   assert.equal(stats.average,80000);assert.equal(stats.latest.cents,80000);
 });
 test('failed collection retains the last successfully observed price', () => {
   const e=entry();e.observations=[{at:now,cents:80000}];e.collection='failed';
-  assert.equal(priceStats(e,now).current,80000);
+  assert.equal(priceStats(e,now).latest.cents,80000);
+  assert.equal(priceStats(e,now).current,null);
+});
+test('unverified or inactive offers never rank, match stock or report a recent drop', () => {
+  const e = entry();
+  e.observations = [{at:now,cents:80000}];
+  e.availability = 'in_stock';
+  e.stockChange = {at:now,previous:'out_of_stock'};
+  e.stats90 = {current:null,price_change:{at:now,delta:-10000}};
+  e.collection = 'ok';
+  assert.equal(signals(e,now).current,null);
+  for (const state of ['failed','pending','blocked','stale','purchased','removed']) {
+    e.collection = ['purchased','removed'].includes(state) ? 'ok' : state;
+    e.state = e.collection === 'ok' ? state : 'active';
+    const row = overviewSignals(e,now);
+    assert.deepEqual(signals(e,now),{current:null,change:null,stockChange:null});
+    assert.equal(row.price,80000);
+    assert.equal(row.priceAt,now);
+    assert.deepEqual(visibleEntries([e],{...filters,state:'history',stock:'in_stock'},now),[]);
+    assert.deepEqual(visibleEntries([e],{...filters,state:'history',stock:'unknown'},now),[e]);
+  }
+});
+test('backdated purchases preserve a later mute and cannot cross a manual resume', () => {
+  const e = entry('recurring'), at = '2026-10-10T15:00:00.000Z';
+  const values = {price:'50',quantity:1,date:'2026-10-10'};
+  const a = recordPurchase(e, values, at);
+  const b = recordPurchase(e, {...values,date:'2026-09-01'}, at);
+  assert.equal(e.mutedUntil,'2026-11-09T16:00:00.000Z');
+  voidPurchase(e,b.id,at);
+  resumeNotifications(e);
+  const c = recordPurchase(e, values, at);
+  voidPurchase(e,c.id,at);
+  correctPurchase(e,a.id,{...values,date:'2026-10-09'},at);
+  assert.equal(e.mutedUntil,null);
+  assert.throws(()=>voidPurchase(e,a.id,at));
 });
 test('money stays in exact integer haléře and malformed amounts are rejected', () => {
   assert.equal(parseMoney('120,35'),12035);assert.equal(parseMoney('0'),0);

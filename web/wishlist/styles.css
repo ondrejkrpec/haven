@@ -623,6 +623,7 @@ summary:hover { color: var(--accent-hover); text-decoration: underline; text-und
   font-variant-numeric: tabular-nums;
 }
 .price { font-size: 1.125rem; font-weight: 670; white-space: nowrap; }
+.product-price time { white-space: nowrap; }
 .price.is-stale, .subtext { color: var(--muted); }
 .subtext { font-size: .8125rem; }
 .product-signals { grid-area: signals; display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .55rem; min-width: 0; }

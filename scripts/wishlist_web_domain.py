@@ -17,7 +17,7 @@ from scripts import wishlist_offer_search as offer_search
 from scripts.wishlist_collection import ADAPTERS
 from scripts.wishlist_contract import CATEGORIES, COMMAND_VALIDATOR
 from scripts.wishlist_domain import canonical, digest, instant, source_host, stamp
-from scripts.wishlist_price_watch import cents
+from scripts.wishlist_money import cents
 from scripts.wishlist_socket import PeerServer
 
 ENTRY = re.compile(r"wi_[a-f0-9]{32}\Z")
@@ -31,6 +31,12 @@ PURCHASE_CURSOR = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}):([1-9][0-9]{0,18})\Z
 
 class StatisticsLimit(ValueError):
     """Refuse an incomplete summary rather than returning a truncated total."""
+
+
+def chosen_offer(offers):
+    # A primary offer wins ties and supplies the historical fallback.
+    return min((offer for offer in offers if offer["current_price_cents"] is not None),
+               key=lambda offer: offer["current_price_cents"], default=offers[0] if offers else None)
 
 
 def statistics(domain, db, args):
@@ -84,8 +90,19 @@ def statistics(domain, db, args):
                 or expected == "all" and state == "removed"
                 or expected in ("purchased", "removed") and state != expected):
             continue
-        availability = (entry["latest_availability"] or entry["latest_observation"] or {}).get("availability", "unknown")
-        if (filters["shop"] and entry["shop_host"] != filters["shop"]
+        shop, availability = entry["shop_host"], "unknown"
+        if state == "active" and (filters["shop"] or filters["stock"]):
+            chosen = None
+            if domain.store.multiple_offers:
+                chosen = chosen_offer([offer for offer, _ in price_watch.offers(
+                    db, domain.owner_id, entry["entry_id"], True, domain.clock())])
+            if chosen:
+                shop = source_host(chosen["url"])
+                if chosen["status"] == "ok":
+                    availability = chosen["availability"]
+            elif entry["collection_status"] == "ok":
+                availability = (entry["latest_availability"] or {}).get("availability", "unknown")
+        if (filters["shop"] and shop != filters["shop"]
                 or filters["mode"] and entry["purchase_mode"] != filters["mode"]
                 or filters["stock"] and availability != filters["stock"]):
             continue
@@ -177,7 +194,7 @@ def stats(domain, db, entry, at, *, include_change=False):
     first = at.astimezone(domain.zone).date() - timedelta(days=89)
     cutoff = stamp(datetime.combine(first, time(), domain.zone))
     rows = db.execute("""SELECT price, observed_at FROM observations
-        WHERE offer_id=? AND observed_at>=? AND observed_at<=? ORDER BY observed_at, sequence LIMIT 20001""",
+        WHERE offer_id=? AND observed_at>=? AND observed_at<=? AND valid_price(price,currency) ORDER BY observed_at, sequence LIMIT 20001""",
                       (entry["offer_id"], cutoff, stamp(at))).fetchall()
     if len(rows) > 20000:
         raise ValueError("history_limit")
@@ -200,17 +217,15 @@ def stats(domain, db, entry, at, *, include_change=False):
         previous = price
     average = (int((sum(Decimal(total) / count for total, count in days.values()) / len(days))
                    .quantize(Decimal(1), rounding=ROUND_HALF_UP)) if days else None)
-    observation = entry["latest_observation"]
-    unavailable = (entry["latest_availability"] or {}).get("availability") == "out_of_stock"
-    current = None if unavailable or observation is None else cents(observation["price"])
+    current = entry.get("current_price_cents")
     saving = average - current if average is not None and current is not None else None
     result = {"average": average, "minimum": minimum, "current": current, "saving": saving,
             "percentage": saving / average * 100 if saving is not None and average else None,
             "measured_days": len(days)}
-    if include_change and rows:
+    if include_change and rows and current is not None:
         # A price immediately preceding the window can establish its first transition.
         if price_change is None:
-            older = db.execute("""SELECT price, observed_at FROM observations WHERE offer_id=? AND observed_at<?
+            older = db.execute("""SELECT price, observed_at FROM observations WHERE offer_id=? AND observed_at<? AND valid_price(price,currency)
                 ORDER BY observed_at DESC, sequence DESC LIMIT 1""", (entry["offer_id"], cutoff)).fetchone()
             preceding = [row for row in imported if row["observed_at"] < cutoff]
             if older:
@@ -240,6 +255,35 @@ def purchase_values(domain, db, entry, args, now, *, require_price=False):
     return {"date": date, "quantity": quantity, "price": price, "reference": stats(domain, db, entry, at)["average"]}
 
 
+def purchase_deadline(zone, day, purchased_at):
+    # A date-only backfill has no clock time. Use local noon, also on corrections.
+    local = instant(purchased_at).astimezone(zone)
+    if day and local.date().isoformat() != day:
+        local = datetime.combine(datetime.fromisoformat(day).date(), time(12), zone)
+    return stamp(local + timedelta(days=30))
+
+
+def purchase_window(db, owner, entry_id):
+    """Only purchases after the last explicit decision may change this mute.
+
+    Event order distinguishes same-instant writes, including Telegram commands.
+    Removing and restoring an entry does not start a new window.
+    """
+    return db.execute("""SELECT p.sequence, p.purchase_date, p.purchased_at, p.previous_muted_until
+        FROM purchases p JOIN events e ON e.request_id=p.request_id
+        WHERE p.owner_id=? AND p.entry_id=? AND p.voided_at IS NULL AND p.previous_state IS NOT NULL
+          AND e.sequence > (SELECT coalesce(MAX(sequence),0) FROM events
+              WHERE owner_id=? AND entry_id=? AND operation IN ('wishlist.pause','wishlist.resume','web.unmute'))
+        ORDER BY p.sequence""", (owner, entry_id, owner, entry_id)).fetchall()
+
+
+def window_deadline(zone, purchases):
+    # The first purchase retains any explicit pause already in force.
+    baseline = purchases[0]["previous_muted_until"]
+    latest = max(purchase_deadline(zone, row["purchase_date"], row["purchased_at"]) for row in purchases)
+    return max(baseline or "", latest)
+
+
 def lifecycle(domain, db, request_id, operation, args, entry, now):
     if entry["state"] == "purchased":
         return domain.response(request_id, "conflict")
@@ -248,8 +292,8 @@ def lifecycle(domain, db, request_id, operation, args, entry, now):
         state = "purchased" if entry["purchase_mode"] == "once" else "active"
         muted = None
         if state == "active":
-            purchased = now if values["date"] == now.astimezone(domain.zone).date().isoformat() else datetime.combine(datetime.fromisoformat(values["date"]).date(), time(12), domain.zone)
-            muted = stamp(purchased + timedelta(days=30))
+            deadline = purchase_deadline(domain.zone, values["date"], args.get("purchased_at", stamp(now)))
+            muted = max(entry["notifications_muted_until"] or "", deadline)
         db.execute("""INSERT INTO purchases (owner_id,entry_id,request_id,purchased_at,recorded_at,
             unit_price,quantity,purchase_date,reference_price,previous_state,previous_muted_until,lifecycle_revision,category)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""", (domain.owner_id, entry["entry_id"], request_id,
@@ -301,17 +345,15 @@ class WebApplication:
             return {}
         if offers is None:
             offers = self.offers(db, entry)["offers"]
-        if not offers:
+        chosen = chosen_offer(offers)
+        if not chosen:
             return {}
-        # Offers are ordered with the primary first, which also breaks price ties.
-        current = [offer for offer in offers if offer["current_price_cents"] is not None]
-        chosen = min(current, key=lambda offer: offer["current_price_cents"]) if current else offers[0]
         summary = {key: chosen[key] for key in ("primary", "availability", "status", "checked_at",
-                                                "current_price_cents", "last_price_cents")}
+                                                "current_price_cents", "last_price_cents", "last_price_at")}
         if not chosen["primary"]:
             summary["url"] = chosen["url"]
             source = {"offer_id": chosen["id"], "shop_host": source_host(chosen["url"]),
-                      "latest_observation": None, "latest_availability": None}
+                      "current_price_cents": chosen["current_price_cents"]}
             summary["price_change"] = stats(self.domain, db, source, self.domain.clock(), include_change=True).get("price_change")
             stock = db.execute("SELECT value FROM metadata WHERE key=?",
                                ("collection_availability:" + chosen["id"],)).fetchone()
@@ -352,7 +394,8 @@ class WebApplication:
             binding, owner, cursor_target, after, ceiling = json.loads(base64.urlsafe_b64decode(payload))
             if (binding, owner, cursor_target) != (kind, self.domain.owner_id, target) or any(type(v) is not int or v < 0 for v in (after, ceiling)):
                 raise ValueError("cursor")
-        rows = db.execute(f"SELECT * FROM {table} WHERE {field}=? AND sequence>? AND sequence<=? ORDER BY sequence LIMIT 129",
+        valid = "AND valid_price(price,currency)" if kind == "history" else ""
+        rows = db.execute(f"SELECT * FROM {table} WHERE {field}=? AND sequence>? AND sequence<=? {valid} ORDER BY sequence LIMIT 129",
                           (value, after, ceiling)).fetchall()
         data = ([{"at": row["observed_at"], "cents": cents(row["price"])}
                  for row in imported_prices(self.domain, db, source)] if kind == "history" and "cursor" not in args else [])
@@ -611,20 +654,26 @@ class WebApplication:
             reference = row["reference_price"] if values["date"] == row["purchase_date"] else values["reference"]
             db.execute("""UPDATE purchases SET unit_price=?,quantity=?,purchase_date=?,reference_price=?,corrected_at=?
                 WHERE sequence=?""", (values["price"], values["quantity"], values["date"], reference, stamp(now), purchase_id))
-            if values["date"] != row["purchase_date"] and row["lifecycle_revision"] == entry["lifecycle_revision"] and entry["state"] == "active" and entry["purchase_mode"] == "recurring":
-                db.execute("UPDATE entries SET notifications_muted_until=? WHERE entry_id=? AND owner_id=?",
-                           (stamp(datetime.combine(datetime.fromisoformat(values["date"]).date(), time(12), self.domain.zone) + timedelta(days=30)),
-                            entry["entry_id"], self.domain.owner_id))
+            if (values["date"] != row["purchase_date"] and entry["state"] == "active"
+                    and entry["purchase_mode"] == "recurring"):
+                purchases = purchase_window(db, self.domain.owner_id, entry["entry_id"])
+                if any(purchase["sequence"] == purchase_id for purchase in purchases):
+                    db.execute("UPDATE entries SET notifications_muted_until=? WHERE entry_id=? AND owner_id=?",
+                               (window_deadline(self.domain.zone, purchases), entry["entry_id"], self.domain.owner_id))
         else:
             if row["previous_state"] is None or row["lifecycle_revision"] != entry["lifecycle_revision"]:
                 return self.domain.response(request_id, "conflict")
+            purchases = purchase_window(db, self.domain.owner_id, entry["entry_id"])
+            if not purchases or purchases[-1]["sequence"] != purchase_id:
+                return self.domain.response(request_id, "conflict")
+            purchases.pop()
+            muted = window_deadline(self.domain.zone, purchases) if purchases else row["previous_muted_until"]
             db.execute("UPDATE purchases SET voided_at=? WHERE sequence=?", (stamp(now), purchase_id))
             db.execute("""UPDATE entries SET state=?,paused_until=NULL,notifications_muted_until=?,lifecycle_revision=lifecycle_revision+1
-                WHERE entry_id=? AND owner_id=?""", (row["previous_state"], row["previous_muted_until"], entry["entry_id"], self.domain.owner_id))
-            previous = db.execute("SELECT MAX(sequence) FROM purchases WHERE entry_id=? AND owner_id=? AND voided_at IS NULL",
-                                  (entry["entry_id"], self.domain.owner_id)).fetchone()[0]
-            if previous is not None:
-                db.execute("UPDATE purchases SET lifecycle_revision=? WHERE sequence=?", (entry["lifecycle_revision"] + 1, previous))
+                WHERE entry_id=? AND owner_id=?""", (row["previous_state"], muted, entry["entry_id"], self.domain.owner_id))
+            if purchases:
+                db.execute("UPDATE purchases SET lifecycle_revision=? WHERE sequence=?",
+                           (entry["lifecycle_revision"] + 1, purchases[-1]["sequence"]))
             db.execute("UPDATE offers SET collection_generation=collection_generation+1, next_collection_at='' WHERE entry_id=? AND owner_id=?",
                        (entry["entry_id"], self.domain.owner_id))
         db.execute("UPDATE entries SET version=version+1,updated_at=? WHERE entry_id=? AND owner_id=?",

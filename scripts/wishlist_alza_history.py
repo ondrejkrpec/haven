@@ -5,6 +5,7 @@ import json
 import re
 
 from scripts.wishlist_extract import amount, identity
+from scripts.wishlist_money import valid_price
 
 ADAPTER = "alza-history-v1"
 SHOP = "www.alza.cz"
@@ -23,12 +24,6 @@ def product(url):
         if len(query) == 1 and query[0][0] == "dq" and re.fullmatch(PRODUCT_ID, query[0][1]) and re.fullmatch(CATALOG_PATH, path):
             return query[0][1], f"https://{SHOP}{path}?dq={query[0][1]}"
     raise ValueError("alza_history_product")
-
-
-def price(value):
-    if (not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,8}(?:\.[0-9]{1,2})?", value)):
-        raise ValueError("alza_history_price")
-    return amount(value)
 
 
 def read_series(payload, item_id, now):
@@ -53,7 +48,7 @@ def read_series(payload, item_id, now):
         value = row["y"]
         if type(value) not in (int, float) and value is not None:
             raise ValueError("alza_history_price")
-        days[moment.date()] = None if value is None else price(str(value))
+        days[moment.date()] = None if value is None else amount(str(value))
     current = days[previous.date()]
     if not name or current is None or previous.date() < today - timedelta(days=1):
         raise ValueError("alza_history_current")
@@ -72,7 +67,7 @@ def validate_series(rows):
             raise ValueError("alza_history_row")
         day, value = row
         if (not isinstance(day, str) or date.fromisoformat(day).isoformat() != day
-                or day <= previous or price(value) != value):
+                or day <= previous or not valid_price(value, "CZK")):
             raise ValueError("alza_history_row")
         previous = day
 
@@ -100,6 +95,6 @@ def backfilled_prices(db, offer_id, zone):
     start = stamp(datetime.combine(date.fromisoformat(min(days)), time(), zone))
     end = stamp(datetime.combine(date.fromisoformat(max(days)) + timedelta(days=1), time(), zone))
     observed = {instant(row[0]).astimezone(zone).date().isoformat() for row in db.execute(
-        "SELECT observed_at FROM observations WHERE offer_id=? AND observed_at>=? AND observed_at<?", (offer_id, start, end))}
+        "SELECT observed_at FROM observations WHERE offer_id=? AND observed_at>=? AND observed_at<? AND valid_price(price,currency)", (offer_id, start, end))}
     return [{"observed_at": stamp(datetime.combine(date.fromisoformat(day), time(), zone)), "price": value}
-            for day, value in days.items() if day not in observed]
+            for day, value in days.items() if day not in observed and valid_price(value, "CZK")]

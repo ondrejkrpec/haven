@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 
 from scripts.wishlist_contract import REQUEST_VALIDATOR
-from scripts.wishlist_domain import IngressContext, canonical, digest, stamp
+from scripts.wishlist_domain import IngressContext, canonical, digest, instant, stamp
 from scripts.wishlist_protocol import decode
 
 EVENT_KEYS = {"bot_id", "user_id", "chat_id", "message_id", "text", "chat_type", "is_bot", "edited"}
@@ -55,7 +55,7 @@ def source_text(entry, limit=2800):
     return "Celý odkaz přesahuje limit zobrazení; uložený zůstává beze změny."
 
 
-def _summary(entry, *, include_url=True):
+def _summary(entry, *, zone, include_url=True):
     label = entry["label"] or entry["shop_host"]
     label = label.encode("utf-16-le")[:160].decode("utf-16-le", errors="ignore")
     states = {"active": "aktivní", "paused": "pozastaveno", "purchased": "koupeno", "removed": "odstraněno"}
@@ -67,8 +67,10 @@ def _summary(entry, *, include_url=True):
     observation = entry.get("latest_observation")
     unavailable = entry.get("collection_reason") == "source_out_of_stock"
     if observation:
-        label = "Poslední ověřená cena: " if unavailable else ""
-        result += f"\n{label}{observation['price']} {observation['currency']} · {observation['observed_at'][:10]} · podmínky neověřeny"
+        label = "Poslední ověřená cena: " if entry.get("current_price_cents") is None else ""
+        at = instant(observation["observed_at"])
+        day = (at.astimezone(zone) if zone else at).date()
+        result += f"\n{label}{observation['price']} {observation['currency']} · {day} · podmínky neověřeny"
     if unavailable:
         result += "\nVyprodáno; aktuální cenu obchod neuvádí."
     if entry.get("last_attempt_at"):
@@ -77,13 +79,13 @@ def _summary(entry, *, include_url=True):
     return result
 
 
-def _reply_text(result, operation, arguments):
+def _reply_text(result, operation, arguments, *, zone=None, now=None):
     code = result["code"]
     if code in REPLIES:
         return REPLIES[code]
     data = result.get("data", {})
     if "entries" in data:
-        lines = [_summary(entry) for entry in data["entries"]]
+        lines = [_summary(entry, zone=zone) for entry in data["entries"]]
         reply = "\n".join(lines) if lines else "Wishlist je prázdný."
         if data.get("cursor"):
             selection = {"all": " vše", "purchased": " koupené", "removed": " odstraněné"}.get(arguments.get("state"), "")
@@ -91,7 +93,7 @@ def _reply_text(result, operation, arguments):
         return reply
     entry = data["entry"]
     prefix = "Uloženo. " if result["committed"] else ""
-    reply = prefix + _summary(entry, include_url=operation != "wishlist.get")
+    reply = prefix + _summary(entry, zone=zone, include_url=operation != "wishlist.get")
     if operation == "wishlist.get":
         reply += "\n" + source_text(entry, limit=2200)
         if not entry.get("web_mode"):
@@ -109,7 +111,9 @@ def _reply_text(result, operation, arguments):
                 reply += "\nPoslední úspěšná kontrola: " + observation["observed_at"] + "\nSkladovost neověřena."
             else:
                 reply += "\nPozorováno: " + observation["observed_at"]
-                reply += "\nDostupnost: " + {"in_stock": "skladem", "out_of_stock": "vyprodáno",
+                current_stock = entry["state"] == "active" and entry["collection_status"] == "ok"
+                reply += "\nDostupnost: " if current_stock else "\nPoslední známá dostupnost: "
+                reply += {"in_stock": "skladem", "out_of_stock": "vyprodáno",
                     "preorder": "předobjednávka", "backorder": "na objednávku", "limited": "omezená",
                     "discontinued": "ukončený prodej"}[availability]
                 checked_at = (entry.get("latest_availability") or {}).get("checked_at", observation["observed_at"])
@@ -131,7 +135,8 @@ def _reply_text(result, operation, arguments):
             reply += "\n" + reasons.get(entry["collection_reason"], "Poslední kontrola ceny se nezdařila.")
         if entry.get("next_collection_at"):
             reply += "\nDalší kontrola nejdříve: " + entry["next_collection_at"]
-    if entry.get("notifications_muted_until") and entry["state"] != "removed":
+    if (entry.get("notifications_muted_until") and entry["state"] != "removed"
+            and (now is None or instant(entry["notifications_muted_until"]) > now)):
         reply += "\nUpozornění pozastavena do: " + entry["notifications_muted_until"] + ". Ceny se dál sbírají."
     if entry["paused_until"] and entry["state"] != "removed":
         reply += "\nPozastaveno do: " + entry["paused_until"]
@@ -278,7 +283,7 @@ class TelegramApplication:
         if token and (result["committed"] or result["code"] in ("conflict", "not_found")):
             db.execute("DELETE FROM clarifications WHERE token = ? AND owner_id = ?",
                        (token, self.domain.owner_id))
-        reply = _reply_text(result, operation, arguments)
+        reply = _reply_text(result, operation, arguments, zone=self.domain.zone, now=self.domain.clock())
         if result.get("clarification") and "entry_id" in result and "data" in result:
             entry_id, version = result["entry_id"], result["version"]
             db.execute("DELETE FROM clarifications WHERE owner_id = ? AND chat_id = ? AND entry_id = ?",

@@ -110,7 +110,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         match = f"https://{host}/synthetic-black.html"
         wrong = f"https://{host}/synthetic-white.html"
         barcode = "0000000000017"
-        offer = {"name": "Synthetic", "price": "249.90", "availability": "in_stock"}
+        offer = {"name": "Synthetic", "price": "249.90", "currency": "CZK", "availability": "in_stock"}
         search = AsyncMock(side_effect=[[], [wrong, match]])
         fetcher = AsyncMock(side_effect=[
             {"status": "ok", "http_status": 200, "retry_after": 0, "gtin": "0000000000024", "offer": offer},
@@ -130,7 +130,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         original = "0000000000017"
         search = AsyncMock(side_effect=[[], [url]])
         fetcher = AsyncMock(return_value={"status": "ok", "http_status": 200, "retry_after": 0, "gtin": original,
-                                          "offer": {"name": "Synthetic", "price": "249.90", "availability": "in_stock"}})
+                                          "offer": {"name": "Synthetic", "price": "249.90", "currency": "CZK", "availability": "in_stock"}})
         server = PreviewServer("/tmp/not-used.sock", ingress_uid=1000, fetcher=fetcher)
         server.search_catalog = search
         title = AsyncMock()
@@ -150,7 +150,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
             return {"status": "ok", "http_status": 200, "retry_after": 0,
                     "gtin": "0000000000024" if url == wrong else barcode,
                     "offer": {"sku": "SYNTHETIC", "name": "Syntetická pánev 24 cm",
-                              "price": "100.00", "availability": "in_stock"}}
+                              "price": "100.00", "currency": "CZK", "availability": "in_stock"}}
 
         async def catalog(payload, **_):
             if payload["shop"] == "roborock.cz":
@@ -241,6 +241,15 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         choice.message.content = "home and gifts"
         self.assertEqual(suggest_category(client, "Pánev"), {"category": None})
 
+    async def test_invalid_worker_price_never_reaches_preview(self):
+        for price, currency in (("100000000.00", "CZK"), ("0.00", "CZK"), ("10.00", "EUR")):
+            fetcher = AsyncMock(return_value={"status": "ok", "http_status": 200, "retry_after": 0,
+                                "offer": {"name": "Synthetic", "availability": "in_stock",
+                                          "price": price, "currency": currency}})
+            server = PreviewServer("/tmp/not-used.sock", ingress_uid=1000, fetcher=fetcher)
+            response = await server.respond(request("https://www.momenti.cz/synthetic/"))
+            self.assertEqual(response["data"], {"status": "unavailable"})
+
     async def test_socket_returns_partial_offer_and_validates_peer(self):
         outcome = {"status": "ok", "http_status": 200, "retry_after": 0,
                    "offer": {"name": "Syntetický produkt", "price": None, "availability": "out_of_stock"}}
@@ -269,7 +278,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         picture = "https://cdn.shopify.com/synthetic.png"
         fetcher = AsyncMock(return_value={"status": "ok", "http_status": 200, "retry_after": 0,
                                           "image_url": picture, "offer": {
-                                              "name": "Syntetická pánev", "price": "199.00", "availability": "in_stock"}})
+                                              "name": "Syntetická pánev", "price": "199.00", "currency": "CZK", "availability": "in_stock"}})
         images = AsyncMock(return_value={"mime": "image/png", "body": PNG})
         with TemporaryDirectory() as root:
             server = PreviewServer(Path(root) / "request.sock", ingress_uid=os.getuid(), fetcher=fetcher,
@@ -301,7 +310,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         url = "https://www.alza.cz/maxi/synthetic-d100000000.htm"
         picture = "https://image.alza.cz/products/SYN-1/SYN-1.jpg"
         fetcher = AsyncMock(return_value={"status": "ok", "http_status": 200, "retry_after": 0,
-                                          "offer": {"name": "Syntetický produkt", "price": "127.00", "availability": "unknown"},
+                                          "offer": {"name": "Syntetický produkt", "price": "127.00", "currency": "CZK", "availability": "unknown"},
                                           "image_url": picture,
                                           "history": [["2026-11-24", "127.00"]]})
         images = AsyncMock(return_value={"mime": "image/png", "body": PNG})

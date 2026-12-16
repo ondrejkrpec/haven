@@ -36,6 +36,16 @@ export function validURL(input) {
   }
   return url.href;
 }
+export function verifiedStock(entry) {
+  return entry.state === 'active' && !entry.removedAt && entry.collection === 'ok';
+}
+
+function currentPrice(entry, latest) {
+  if (!verifiedStock(entry) || ['out_of_stock','discontinued'].includes(entry.availability)) return null;
+  // A null current quote is authoritative even when history is available.
+  return entry.stats90 ? entry.stats90.current : latest?.cents ?? null;
+}
+
 export function priceStats(entry, at = new Date().toISOString(), days = 90) {
   const end = dayKey(at), start = dayShift(end, 1 - days);
   const buckets = new Map();
@@ -54,8 +64,7 @@ export function priceStats(entry, at = new Date().toISOString(), days = 90) {
   const average = daily.length ? Math.round(daily.reduce((sum, d) => sum + d.cents, 0) / daily.length) : null;
   const prices = entry.observations.filter(o => o.at <= at && dayKey(o.at) >= start).map(o => o.cents);
   const minimum = prices.length ? Math.min(...prices) : null;
-  const unavailable = entry.availability === 'out_of_stock';
-  const current = unavailable ? null : latest?.cents ?? null;
+  const current = currentPrice(entry, latest);
   const saving = current != null && average != null ? average - current : null;
   return {daily, average, minimum, latest, current, saving,
     percentage: saving != null && average > 0 ? saving / average * 100 : null,
@@ -130,15 +139,14 @@ export function entryMatches(entry, filters, source = entry) {
   if (filters.category && entry.category !== filters.category) return false;
   if (filters.shop && new URL(source.url).hostname !== filters.shop) return false;
   if (filters.mode && entry.mode !== filters.mode) return false;
-  if (filters.stock && source.availability !== filters.stock) return false;
+  const stock = verifiedStock(source) ? source.availability : 'unknown';
+  if (filters.stock && stock !== filters.stock) return false;
   return entry.name.toLocaleLowerCase('cs').includes(filters.search.trim().toLocaleLowerCase('cs'));
 }
 export const RECENT_DAYS = 7;
 
 export function signals(entry, now = new Date().toISOString()) {
-  const current = entry.availability === 'out_of_stock' || entry.availability === 'discontinued'
-    ? null : (entry.stats90?.current ?? entry.observations.at(-1)?.cents ?? null);
-  const verified = entry.collection === 'ok';
+  const current = currentPrice(entry, entry.observations.at(-1));
   let observed = entry.stats90?.price_change ?? null;
   if (!entry.stats90 && entry.observations.length > 1) {
     // The standalone preview owns its entire price history.
@@ -155,26 +163,26 @@ export function signals(entry, now = new Date().toISOString()) {
     const age = Date.parse(now) - Date.parse(at);
     return age >= 0 && age < RECENT_DAYS * 86400000;
   };
-  const change = verified && current != null && observed ? {
+  const change = current != null && observed ? {
     ...observed, recent:observed.delta !== 0 && recent(observed.at),
   } : null;
-  const stockChange = verified && recent(entry.stockChange?.at) ? entry.stockChange : null;
+  const stockChange = verifiedStock(entry) && recent(entry.stockChange?.at) ? entry.stockChange : null;
   return {current, change, stockChange};
 }
 
 export function overviewSignals(entry, now) {
   const offer = entry.overviewOffer;
   const source = offer ? {
+    state:entry.state, removedAt:entry.removedAt,
     url:offer.url ?? entry.url, availability:offer.availability, collection:offer.status, checkedAt:offer.checked_at,
     observations:[], stats90:{current:offer.current_price_cents,
       price_change:offer.primary ? entry.stats90?.price_change : offer.price_change},
     stockChange:offer.primary ? entry.stockChange : offer.stock_change,
   } : entry;
   const result = signals(source, now);
-  const current = entry.state === 'active' && !entry.removedAt && !['pending','failed','blocked','stale'].includes(source.collection)
-    ? result.current : null;
-  const last = offer ? offer.last_price_cents : entry.observations.at(-1)?.cents;
-  return {...result, source, current, change:current != null ? result.change : null, price:current ?? last};
+  const last = entry.observations.at(-1);
+  return {...result, source, price:result.current ?? (offer ? offer.last_price_cents : last?.cents),
+    priceAt:offer ? offer.last_price_at : last?.at};
 }
 
 export function visibleEntries(entries, filters, now = new Date().toISOString(), measured = null) {
@@ -296,6 +304,24 @@ function purchaseValues(entry, values, now) {
   const reference = priceStats(entry, at).average;
   return {quantity, unitCents: parseMoney(values.price), date: values.date, reference};
 }
+// The local preview follows the same Prague calendar as the server.
+const localTime = new Intl.DateTimeFormat('en-GB', {timeZone:ZONE, timeStyle:'medium', hourCycle:'h23'});
+function purchaseDeadline(purchase) {
+  const day = dayShift(purchase.date, 30);
+  const time = dayKey(purchase.createdAt) === purchase.date ? localTime.format(new Date(purchase.createdAt)) : '12:00:00';
+  // Prefer the first occurrence of an ambiguous time on the autumn transition.
+  const summer = new Date(day + 'T' + time + '+02:00');
+  return (localTime.format(summer) === time ? summer : new Date(day + 'T' + time + '+01:00')).toISOString();
+}
+function activePurchases(entry) {
+  return entry.purchases.slice(entry.resumedAfter ?? 0).filter(p => !p.voidedAt);
+}
+function refreshMute(entry, purchases) {
+  entry.mutedUntil = purchases.reduce((until, p) => {
+    const deadline = purchaseDeadline(p);
+    return until && until > deadline ? until : deadline;
+  }, purchases[0]?.previous.mutedUntil ?? null);
+}
 export function recordPurchase(entry, values, now = new Date().toISOString()) {
   if (entry.removedAt || entry.state !== 'active') throw new Error('Tuto položku teď nelze označit jako koupenou.');
   const purchase = {id: crypto.randomUUID(), ...purchaseValues(entry, values, now), category:entry.category, createdAt: now,
@@ -304,7 +330,7 @@ export function recordPurchase(entry, values, now = new Date().toISOString()) {
   purchase.lifecycleRevision = entry.lifecycleRevision;
   entry.purchases.push(purchase);
   if (entry.mode === 'once') {entry.state = 'purchased'; entry.mutedUntil = null;}
-  else entry.mutedUntil = new Date(Date.parse(purchase.date + 'T12:00:00Z') + 30 * 86400000).toISOString();
+  else refreshMute(entry, activePurchases(entry));
   return purchase;
 }
 export function correctPurchase(entry, id, values, now = new Date().toISOString()) {
@@ -314,9 +340,8 @@ export function correctPurchase(entry, id, values, now = new Date().toISOString(
   // Changing only the amount/quantity preserves the original reference.
   if (updated.date === purchase.date) updated.reference = purchase.reference;
   Object.assign(purchase, updated, {correctedAt: now});
-  if (entry.mode === 'recurring' && entry.lifecycleRevision === purchase.lifecycleRevision) {
-    entry.mutedUntil = new Date(Date.parse(purchase.date + 'T12:00:00Z') + 30 * 86400000).toISOString();
-  }
+  const active = activePurchases(entry);
+  if (entry.mode === 'recurring' && active.includes(purchase)) refreshMute(entry, active);
 }
 export function voidPurchase(entry, id, now = new Date().toISOString()) {
   const purchase = entry.purchases.find(p => p.id === id && !p.voidedAt);
@@ -326,8 +351,11 @@ export function voidPurchase(entry, id, now = new Date().toISOString()) {
   Object.assign(entry, purchase.previous);
   entry.lifecycleRevision++;
   // Permit cancelling an earlier purchase after the latest one has been cancelled.
-  const prior = [...entry.purchases].reverse().find(p => !p.voidedAt);
-  if (prior) prior.lifecycleRevision = entry.lifecycleRevision;
+  const active = activePurchases(entry);
+  if (active.length) {
+    active.at(-1).lifecycleRevision = entry.lifecycleRevision;
+    refreshMute(entry, active);
+  }
 }
 export function removeEntry(entry, now = new Date().toISOString()) {
   if (entry.removedAt) return;
@@ -338,10 +366,11 @@ export function restoreEntry(entry) {
   if (!entry.removedAt) return;
   entry.removedAt = null;
   entry.lifecycleRevision++;
-  const latest = [...entry.purchases].reverse().find(p => !p.voidedAt);
+  const latest = activePurchases(entry).at(-1);
   if (latest) latest.lifecycleRevision = entry.lifecycleRevision;
 }
 export function resumeNotifications(entry) {
+  entry.resumedAfter = entry.purchases.length;
   entry.mutedUntil = null;
   entry.lifecycleRevision++;
 }

@@ -1,13 +1,14 @@
 """Offline wishlist feasibility probe; never fetches URLs or executes page code."""
 
 import argparse
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
+from scripts.wishlist_money import observed_price
 from scripts.wishlist_media import DATART, FLAMARO, POTTEN, ROBOROCK, image_url, product_image
 
 MAX_BYTES = 4 * 1024 * 1024
@@ -208,16 +209,10 @@ def one(record, key, *, required=True):
 
 
 def amount(value):
-    # Schema prices use decimal points, without display formatting or separators.
-    if not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,2})?", value):
-        raise ExtractionError("invalid_price")
     try:
-        result = Decimal(value)
-    except InvalidOperation:
+        return observed_price(value)
+    except ValueError:
         raise ExtractionError("invalid_price") from None
-    if result <= 0:
-        raise ExtractionError("invalid_price")
-    return format(result.quantize(Decimal("0.01")), "f")
 
 
 def invalid_constant(value):

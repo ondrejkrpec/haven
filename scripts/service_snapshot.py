@@ -36,7 +36,7 @@ CAPABILITY_FILES = LEGACY_FILES + (
 FILES = CAPABILITY_FILES + (
     *(f"/var/lib/haven/haven-tools/scripts/{name}.py" for name in (
         "wishlist_contract", "wishlist_domain", "wishlist_ingress", "wishlist_interpreter",
-        "wishlist_language", "wishlist_language_contract", "wishlist_model", "wishlist_protocol",
+        "wishlist_language", "wishlist_language_contract", "wishlist_model", "wishlist_money", "wishlist_protocol",
         "wishlist_service", "wishlist_socket", "wishlist_store", "wishlist_telegram", "wishlist_dependencies")),
     "/var/lib/haven/haven-tools/schemas/wishlist-request-v1.schema.json",
     "/var/lib/haven/haven-tools/config/wishlist-runtime.json",

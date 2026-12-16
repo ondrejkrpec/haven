@@ -60,6 +60,12 @@ The staged non-login `haven-collector` identity has no wishlist database permiss
 
 == Durable scheduling and results
 
+=== Observed price range
+
+Extraction, preview, collection, imports and watches share a range of 1 through 9,999,999,999 halere. Source amounts use CZK with a decimal point and at most two fractional digits. Collection stores two decimal places. A zero amount is valid only for a recorded purchase. The worker must report an unverified offer when it cannot establish a valid amount. A malformed completion is rejected before the domain writes any price or evaluates a watch.
+
+Before an upgrade, check a consistent read-only copy of the database with the candidate version of `scripts.wishlist_money.valid_price`. Check each `observations` pair of price and currency and the daily CZK amounts in `collection_history:` metadata. Report only counts of invalid observations and imported days. Keep original values available for diagnosis. The reader skips invalid samples before pagination, reference calculation and alert comparisons. If the latest priced check has no valid matching observation, the offer loses its current price until verification succeeds. This change requires no data rewrite or schema migration.
+
 === Verified unavailability without a price
 
 The Intimissimi adapter can return `ok/source_out_of_stock` after verifying the exact requested model/colour/size, matching structured SKU, zero allocation and the absence of a primary and structured price. Price and currency are null in this distinct worker result. Present conflicting prices, wrong identities, ambiguous stock and HTTP errors cannot use this path. A verified price on an unavailable product remains an ordinary priced observation.

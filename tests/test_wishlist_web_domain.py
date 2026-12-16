@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -12,6 +13,8 @@ from uuid import uuid4
 from urllib.error import HTTPError
 
 from scripts.wishlist_collection import Collection
+from scripts.wishlist_extract import amount
+from scripts.wishlist_fetch import offer_result
 from scripts.wishlist_domain import Wishlist, stamp
 from scripts.backup_runtime import PauseJournal
 from scripts.wishlist_operations import WEB_UPGRADE_UNITS
@@ -599,6 +602,181 @@ class WebDomainTests(unittest.TestCase):
         self.assertIn("image", projected)
         self.assertEqual(self.call("history", {"entry_id": entry_id})["data"]["history"], history)
 
+    def telegram(self, message_id, text):
+        return TelegramApplication(self.domain).handle({
+            "bot_id": BOT, "user_id": OWNER, "chat_id": OWNER, "chat_type": "private",
+            "is_bot": False, "edited": False, "message_id": str(message_id), "text": text})
+
+    def test_collection_and_preview_share_the_watch_range_but_purchases_allow_zero(self):
+        entry = self.add()
+        self.change("set_price_watch", entry, target_cents=1)
+        self.observe("99999999.99")
+        self.assertEqual(self.get(entry)["stats90"]["current"], 9999999999)
+        self.now += timedelta(days=1)
+        collection = Collection(self.domain)
+        job = collection.handle({"protocol_version": 1, "operation": "collection.claim", "claim_id": uuid4().hex})["job"]
+        offer = {"name": "Product", "sku": "SYNTHETIC-1", "availability": "in_stock",
+                 "conditions_verification": "not_verified"}
+        for price, currency in (("100000000.00", "CZK"), ("0.00", "CZK"), ("-1.00", "CZK"),
+                                ("0.001", "CZK"), ("0.01", "EUR"), ("0,01", "CZK")):
+            with self.subTest(price=price, currency=currency):
+                if currency == "CZK":
+                    with self.assertRaises(ValueError):
+                        amount(price)
+                result = {"status": "ok", "reason": "structured_offer_candidate", "http_status": 200,
+                          "retry_after": 0, "offer": dict(offer, price=price, currency=currency)}
+                with self.assertRaises(ValueError):
+                    offer_result({"status": "extracted", "offer": result["offer"], "evidence": ["microdata"]},
+                                 job["adapter"], "www.momenti.cz", preview=True)
+                self.assertEqual(collection.handle({"protocol_version": 1, "operation": "collection.complete",
+                                                    "job": job, "result": result})["code"], "invalid_request")
+        self.assertEqual(self.call("notifications", {})["data"]["alerts"], [])
+        self.assertEqual(self.get(entry)["latest_observation"]["price"], "99999999.99")
+        result["offer"].update(price=amount("0.01"), currency="CZK")
+        self.assertEqual(collection.handle({"protocol_version": 1, "operation": "collection.complete",
+                                            "job": job, "result": result})["code"], "ok")
+        self.assertEqual(self.call("notifications", {})["data"]["alerts"][0]["price_cents"], 1)
+        self.assertTrue(self.change("purchase", self.get(entry), unit_price="0,00")["committed"])
+
+    def test_bad_legacy_price_is_retained_but_never_used_for_history_or_crossings(self):
+        entry = self.add()
+        self.change("set_price_watch", entry, target_cents=90000)
+        self.observe()
+        self.now += timedelta(days=1)
+        self.observe("1200.00")
+        db = self.domain.store.db
+        db.execute("UPDATE observations SET price='100000000.00' WHERE sequence=2")
+        other = self.call("add", {"url": "https://shop.example.com/other"})
+        self.assertTrue(other["committed"])
+        self.assertEqual(len(self.call("list", {})["data"]["entries"]), 2)
+        self.change("remove", other["data"]["entry"])
+        current = self.get(entry)
+        self.assertEqual(current["collection_reason"], "offer_unverified")
+        self.assertEqual(current["overview_offer"]["status"], "failed")
+        self.assertIsNone(current["stats90"]["current"])
+        self.assertEqual(current["stats90"]["average"], 100000)
+        self.assertEqual(current["latest_observation"]["price"], "1000.00")
+        history = self.call("history", {"entry_id": entry["entry_id"]})["data"]["history"]
+        self.assertEqual([row["cents"] for row in history], [100000])
+        self.assertEqual(self.call("notifications", {})["data"]["alerts"], [])
+        # Sequence still distinguishes a bad latest price if timestamps coincide.
+        db.execute("UPDATE observations SET observed_at=? WHERE sequence=1", (stamp(self.now),))
+        self.assertIsNone(self.get(entry)["stats90"]["current"])
+        self.assertIsNone(self.get(entry)["offers"][0]["current_price_cents"])
+        self.now += timedelta(days=1)
+        self.observe("800.00")
+        self.assertEqual(self.call("notifications", {})["data"]["alerts"][0]["previous_price_cents"], 100000)
+        self.assertEqual(db.execute("SELECT price FROM observations WHERE sequence=2").fetchone()[0], "100000000.00")
+
+    def test_bad_imported_prices_do_not_hide_valid_days(self):
+        entry = self.call("add", {"url": "https://www.alza.cz/synthetic-d100000000.htm"})["data"]["entry"]
+        db = self.domain.store.db
+        key = "collection_history:" + db.execute("SELECT offer_id FROM offers").fetchone()[0]
+        db.execute("INSERT INTO metadata VALUES (?,?)", (key, json.dumps(["2026-11-18", {
+            "2026-11-14": "0.00", "2026-11-15": "100000000.00", "2026-11-16": "3.123", "2026-11-17": "2.00"}])))
+        self.assertEqual(self.get(entry)["stats90"]["average"], 200)
+        history = self.call("history", {"entry_id": entry["entry_id"]})["data"]["history"]
+        self.assertEqual([row["cents"] for row in history], [200])
+
+    def test_manual_failure_shares_dated_history_and_preserves_automatic_schedule(self):
+        entry = self.add()
+        self.change("set_price_watch", entry, target_cents=100000)
+        self.observe()
+        before = self.get(entry)
+        self.now += timedelta(minutes=30)
+        self.change("refresh", before)
+        self.observe(failed=True)
+        for legacy in (False, True):
+            if legacy:
+                self.domain.store.db.execute("UPDATE offers SET collection_status='ok'")
+            detail = self.get(entry)
+            overview = self.call("list", {})["data"]["entries"][0]
+            self.assertEqual(detail["collection_status"], "failed")
+            self.assertEqual(detail["collection_reason"], "network_failed")
+            self.assertEqual(detail["next_collection_at"], before["next_collection_at"])
+            self.assertIsNone(detail["stats90"]["current"])
+            self.assertIsNone(overview["stats90"]["saving"])
+            for offer in (overview["overview_offer"], detail["offers"][0]):
+                self.assertEqual(offer["status"], "failed")
+                self.assertIsNone(offer["current_price_cents"])
+                self.assertEqual(offer["last_price_cents"], 100000)
+                self.assertEqual(offer["last_price_at"], before["latest_observation"]["observed_at"])
+        self.assertIn("Poslední ověřená cena: 1000.00 CZK · 2026-11-18", self.telegram(1, "wl detail #1")["reply"])
+        self.now += timedelta(days=1)
+        self.observe()
+        self.assertEqual(self.get(entry)["stats90"]["current"], 100000)
+        self.assertEqual(len(self.call("notifications", {})["data"]["alerts"]), 1)
+        self.change("purchase", self.get(entry), unit_price="1000")
+        self.assertIsNone(self.get(entry)["stats90"]["current"])
+
+    def test_stock_filters_and_telegram_use_the_same_verified_prague_day(self):
+        self.now = datetime(2026, 11, 18, 23, 30, tzinfo=UTC)
+        entry = self.add("recurring")
+        self.observe()
+        self.change("purchase", self.get(entry), unit_price="10")
+        self.assertEqual(self.summary(filters={"stock": "in_stock"})["total"]["count"], 1)
+        self.now += timedelta(days=1, hours=2)
+        self.assertEqual(self.get(entry)["collection_status"], "stale")
+        self.assertIsNone(self.get(entry)["stats90"]["current"])
+        self.assertIn("Poslední ověřená cena: 1000.00 CZK · 2026-11-19", self.telegram(4, "wl detail #1")["reply"])
+        self.observe(failed=True)
+        self.assertEqual(self.get(entry)["collection_status"], "pending")
+        self.assertIsNone(self.get(entry)["stats90"]["current"])
+        self.assertEqual(self.summary(filters={"stock": "in_stock"})["total"]["count"], 0)
+        self.assertEqual(self.summary(filters={"stock": "unknown"})["total"]["count"], 1)
+        self.now += timedelta(minutes=16)
+        self.observe()
+        self.assertEqual(self.summary(filters={"stock": "in_stock"})["total"]["count"], 1)
+
+    def test_explicit_pause_survives_backfill_correction_and_void(self):
+        entry = self.add("recurring")
+        until = stamp(self.now + timedelta(days=60))
+        paused = self.telegram(1, "wl pauza #1 " + until)
+        self.assertTrue(paused["committed"], paused)
+        self.change("purchase", self.get(entry), unit_price="10", purchase_date="2026-10-10")
+        self.assertEqual(self.get(entry)["notifications_muted_until"], until)
+        self.change("correct_purchase", self.get(entry), purchase_id=1, unit_price="10", purchase_date="2026-11-18")
+        self.assertEqual(self.get(entry)["notifications_muted_until"], until)
+        self.assertTrue(self.change("void_purchase", self.get(entry), purchase_id=1)["committed"])
+        self.assertEqual(self.get(entry)["notifications_muted_until"], until)
+        self.now += timedelta(days=61)
+        self.assertNotIn("Upozornění pozastavena", self.telegram(2, "wl detail #1")["reply"])
+
+    def test_backdating_and_corrections_use_latest_effective_purchase_not_input_order(self):
+        entry = self.add("recurring")
+        self.change("purchase", entry, unit_price="10")
+        self.change("purchase", self.get(entry), unit_price="5", purchase_date="2026-09-01")
+        self.assertEqual(self.get(entry)["notifications_muted_until"], "2026-12-18T12:00:00.000000Z")
+        self.change("correct_purchase", self.get(entry), purchase_id=1, unit_price="10", purchase_date="2026-10-10")
+        self.assertEqual(self.get(entry)["notifications_muted_until"], "2026-11-09T11:00:00.000000Z")
+        self.change("void_purchase", self.get(entry), purchase_id=2)
+        self.assertEqual(self.get(entry)["notifications_muted_until"], "2026-11-09T11:00:00.000000Z")
+        self.assertTrue(self.change("void_purchase", self.get(entry), purchase_id=1)["committed"])
+        self.assertIsNone(self.get(entry)["notifications_muted_until"])
+
+    def test_void_and_correction_respect_manual_resume_even_at_the_same_instant(self):
+        entry = self.add("recurring")
+        self.change("purchase", entry, unit_price="10")
+        self.change("unmute", self.get(entry))
+        self.change("purchase", self.get(entry), unit_price="12")
+        self.assertTrue(self.change("void_purchase", self.get(entry), purchase_id=2)["committed"])
+        self.assertTrue(self.change("correct_purchase", self.get(entry), purchase_id=1,
+                                    unit_price="11", purchase_date="2026-11-17")["committed"])
+        self.assertIsNone(self.get(entry)["notifications_muted_until"])
+        self.assertEqual(self.change("void_purchase", self.get(entry), purchase_id=1)["code"], "conflict")
+
+    def test_telegram_and_web_purchases_use_prague_calendar_days_and_replay_once(self):
+        self.now = datetime(2026, 10, 10, 15, tzinfo=UTC)
+        entry = self.add("recurring")
+        first = self.telegram(1, "wl koupeno #1")
+        self.assertTrue(first["committed"], first)
+        self.assertEqual(self.telegram(1, "wl koupeno #1"), first)
+        self.assertEqual(self.get(entry)["notifications_muted_until"], "2026-11-09T16:00:00.000000Z")
+        self.now += timedelta(hours=2)
+        self.change("purchase", self.get(entry), unit_price="5")
+        self.assertEqual(self.get(entry)["notifications_muted_until"], "2026-11-09T18:00:00.000000Z")
+        self.assertEqual(self.domain.store.db.execute("SELECT count(*) FROM purchases").fetchone()[0], 2)
+
     def test_recurring_purchase_mutes_only_notifications_and_collection_continues(self):
         entry = self.add("recurring")
         self.observe()
@@ -697,6 +875,12 @@ class WebDomainTests(unittest.TestCase):
         self.assertEqual(len(second["history"]), 2)
         self.assertIsNone(second["cursor"])
         self.assertEqual(self.call("history", {"entry_id": entry["entry_id"], "cursor": cursor + "x"})["code"], "invalid_request")
+        self.domain.store.db.execute("UPDATE observations SET currency='EUR' WHERE sequence=128")
+        first = self.call("history", {"entry_id": entry["entry_id"]})["data"]
+        self.assertEqual(len(first["history"]), 128)
+        second = self.call("history", {"entry_id": entry["entry_id"], "cursor": first["cursor"]})["data"]
+        self.assertEqual(len(second["history"]), 1)
+        self.assertIsNone(second["cursor"])
 
     def test_web_highlights_latest_price_transition_and_verified_restock_without_rewriting_history(self):
         entry = self.add()

@@ -10,7 +10,7 @@ from scripts.wishlist_discovery import CATALOGS, KULINA, product_link
 from scripts.wishlist_domain import canonical, source_host, stamp
 from scripts.wishlist_extract import AVAILABILITY, gtin_key
 from scripts.wishlist_media import DATART, FLAMARO, POTTEN, ROBOROCK
-from scripts.wishlist_price_watch import cents
+from scripts.wishlist_money import valid_price
 
 MAX_ATTEMPTS = 3
 MAX_ALTERNATIVES = 5
@@ -58,7 +58,11 @@ def status(db, owner, entry_id):
                      (entry_id, owner)).fetchone()
     if row is None:
         return None
-    return json.loads(row["result"]) if row["result"] else {"status": "queued"}
+    result = json.loads(row["result"]) if row["result"] else {"status": "queued"}
+    for offer in result.get("offers", []):
+        if not valid_price(offer["price"], "CZK"):
+            offer["price"] = None
+    return result
 
 
 def duplicates(db, owner, args):
@@ -133,8 +137,8 @@ def validated_result(result, shops):
         host = source_host(offer["url"])
         if host not in shops or host in seen or product_link(host, offer["url"]) != offer["url"]:
             raise ValueError("offer_search_candidate")
-        if offer["price"] is not None:
-            cents(offer["price"])
+        if offer["price"] is not None and not valid_price(offer["price"], "CZK"):
+            raise ValueError("offer_search_price")
         seen.add(host)
     return result
 

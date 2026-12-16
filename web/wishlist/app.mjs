@@ -1,5 +1,5 @@
 import {CATEGORIES, money, dayKey, priceStats, priceHistory, offerComparison, comparison, remainingDays, visibleEntries, overviewSignals,
-  RECENT_DAYS, signals, validURL,
+  RECENT_DAYS, signals, verifiedStock, validURL,
   createEntry, updateEntry, recordPurchase, correctPurchase, voidPurchase,
   removeEntry, restoreEntry, resumeNotifications, inputMoney, parseMoney,
   purchaseStatistics, shiftStatisticsDate} from './model.mjs';
@@ -294,12 +294,13 @@ function priceChange(change, compact = false) {
 function availability(entry, change, compact = false) {
   const text = change && entry.availability === 'in_stock' && change.previous === 'out_of_stock'
     ? 'Znovu skladem' : stock(entry.availability);
-  return `<span class="stock ${escape(entry.availability)}${change ? ' stock-event' : ''}">${failedCheck(entry) && entry.checkedAt ? 'Poslední stav · ' : ''}${text}</span>
+  const historical = !verifiedStock(entry) && entry.checkedAt;
+  return `<span class="stock ${historical ? 'unknown' : escape(entry.availability)}${change ? ' stock-event' : ''}">${historical ? 'Poslední stav · ' : ''}${text}</span>
     ${!compact && change ? `<span class="subtext">Změna ${date(change.at)}</span>` : ''}`;
 }
 
 function row(entry, measured) {
-  const {source, current, price, change, stockChange} = measured;
+  const {source, current, price, priceAt, change, stockChange} = measured;
   const id = escape(entry.id), name = escape(entry.name), days = remainingDays(entry);
   const shop = shopName(source.url);
   const alzaPriceVerified = shop === 'alza.cz' && source.availability === 'unknown' &&
@@ -307,13 +308,13 @@ function row(entry, measured) {
   const type = entry.removedAt ? 'restore' : entry.state === 'active' ? 'purchase' : null;
   const actionLabel = type === 'restore' ? 'Obnovit' : 'Zapsat nákup';
   const knownOnly = price != null && current == null;
-  const status = knownOnly ? 'Poslední známá' :
+  const status = knownOnly ? `Poslední známá <time datetime="${escape(priceAt)}">${date(priceAt)}</time>` :
     source.collection === 'pending' ? 'Čeká na kontrolu' :
     source.collection === 'unsupported' ? 'Obchod bez sledování' : price == null ? 'Cena není k dispozici' : '';
   return `<li class="product-row${entry.id === highlightedId ? ' is-new' : ''}">
     <a class="item-title" href="${overviewPath}items/${id}" data-action="detail" data-id="${id}">
       ${thumbnail(entry.image, {lazy:true})}<span>${name}
-      ${['failed', 'blocked'].includes(entry.collection) ? '<span aria-hidden="true"> ⚠</span><span class="sr-only"> Kontrola ceny se nepodařila</span>' : ''}</span></a>
+      ${failedCheck(source) ? '<span aria-hidden="true"> ⚠</span><span class="sr-only"> Kontrola ceny se nepodařila</span>' : ''}</span></a>
     <div class="item-meta">
       <a href="${escape(source.url)}" data-shop="${id}" target="_blank" rel="noopener noreferrer">${escape(shop)}</a>
       ${alzaPriceVerified ? '<span class="verified-price">Cena ověřena</span>' : availability(source, stockChange, true)}
@@ -685,11 +686,11 @@ function renderOffers(entry) {
     return `<li class="offer-row">
       <div class="offer-identity">
         <a href="${escape(offer.url)}" target="_blank" rel="noopener noreferrer">${shop}</a>
-        <span>${[...labels, status || stock(offer.availability)].join(' · ')}</span>
+        <span>${[...labels, status || (entry.state === 'active' ? stock(offer.availability) : 'Sledování ukončeno')].join(' · ')}</span>
       </div>
       <div class="offer-price">
         <strong>${price == null ? '—' : money(price)}</strong>
-        ${price != null && offer.current_price_cents == null ? '<span>Poslední známá cena</span>' : ''}
+        ${price != null && offer.current_price_cents == null ? `<span>Poslední známá cena · ${date(offer.last_price_at)}</span>` : ''}
       </div>
       ${!offer.primary && entry.state === 'active' ? `<button type="button" class="text-button" data-action="remove-offer"
         data-id="${escape(entry.id)}" data-offer="${escape(offer.id)}" aria-label="Odebrat nabídku z ${shop}">Odebrat</button>` : ''}
@@ -946,17 +947,18 @@ function renderDetail() {
   }
   document.title = `${entry.name} · Wishlist · Haven`;
   const now = new Date().toISOString(), stats = priceStats(entry, now), days = remainingDays(entry);
-  const {current, change, stockChange} = signals(entry, now);
-  const pending = entry.collection === 'pending' || refreshing.has(entry.id);
-  const knownOnly = current != null && (pending || failedCheck(entry));
+  const primary = refreshing.has(entry.id) ? {...entry, collection:'pending'} : entry;
+  const {current, change, stockChange} = signals(primary, now);
+  const pending = primary.collection === 'pending' && !failedCheck(entry);
   const multipleOffers = entry.state === 'active' && entry.offers?.length > 1;
   const market = multipleOffers ? offerComparison(entry.offers, entry.priceHistories, now) : null;
   const best = market?.best;
   const alternative = best && !best.primary ? best : null;
-  const detailPrice = best?.current_price_cents ?? (multipleOffers ? stats.latest?.cents : current ?? stats.latest?.cents);
+  const detailPrice = best?.current_price_cents ?? current ?? stats.latest?.cents;
+  const knownOnly = !best && current == null && detailPrice != null;
   let priceLabel = (live && !entry.historyLoaded) || entry.offers?.length > 1 ? 'Cena v původním obchodě' : 'Aktuální cena';
   if (best) priceLabel = `Nejnižší ověřená cena · ${shopName(best.url)}`;
-  else if (detailPrice != null && (knownOnly || current == null || multipleOffers)) priceLabel = 'Poslední známá cena';
+  else if (knownOnly) priceLabel = 'Poslední známá cena';
   const failed = failedCheck(entry), id = escape(entry.id);
   const edit = `<button type="button" class="text-button" data-action="edit" data-id="${id}">${icon('edit')} Upravit</button>`;
   let comparisonText = '';
@@ -973,10 +975,11 @@ function renderDetail() {
       <h1 id="detail-title" tabindex="-1">${escape(entry.name)}</h1>
       <p class="context-label">${escape(shopName(entry.url))} · ${escape(entry.category)} · ${entry.mode === 'recurring' ? 'Opakovaně' : 'Jednorázově'}</p>
       <div class="detail-price"><div><small>${escape(priceLabel)}</small>
-        ${detailPrice != null ? `<strong>${money(detailPrice)}</strong>` : '<span>Cena není k dispozici</span>'}</div>
+        ${detailPrice != null ? `<strong>${money(detailPrice)}</strong>` : '<span>Cena není k dispozici</span>'}
+        ${knownOnly ? `<time class="subtext" datetime="${escape(stats.latest.at)}">${date(stats.latest.at)}</time>` : ''}</div>
       </div>
-      <div class="product-signals">${alternative ? availability(alternative)
-        : priceChange(change) + availability(entry, stockChange)}</div>
+      <div class="product-signals">${alternative ? availability({state:entry.state, collection:alternative.status, availability:alternative.availability})
+        : priceChange(change) + availability(primary, stockChange)}</div>
       ${comparisonText}
     </div></div>
     ${failed ? `<p class="detail-status warning">${multipleOffers ? 'Poslední kontrola v původním obchodě se nepodařila.'
@@ -1713,6 +1716,11 @@ async function liveAction(button) {
         const current=entryById(id);await api.command('restore',{entry_id:id,expected_version:current.version});await loadLive();toast('Položka je zpět.');
       });
     }else if(kind==='refresh'){
+      const updated = entryById(id);
+      if (updated?.lastAttemptAt && updated.lastAttemptAt !== entry.lastAttemptAt) {
+        announceRefresh(updated);
+        return;
+      }
       toast(result.data?.refresh_status === 'running' ? 'Kontrola ceny už probíhá.' : 'Kontrola ceny je zařazená.');
       pollRefresh(id, entry.lastAttemptAt ?? null).catch(error => toast(error.message));
     }else toast({restore:'Položka je obnovená.',unmute:'Upozornění jsou znovu zapnutá.',void:'Nákup je stornovaný.',
@@ -1731,6 +1739,14 @@ async function pollOffer(entryId, offerId) {
     return;
   }
 }
+function announceRefresh(entry) {
+  const verified = ['structured_offer_candidate', 'source_out_of_stock'].includes(entry.collectionReason);
+  const message = verified ? 'Kontrola ceny a dostupnosti je dokončená.' :
+    entry.collectionReason === 'unsupported_shop' ? 'Odkaz je uložený. Tento obchod Haven zatím neumí sledovat.' :
+    'Kontrola skončila bez ověřené ceny. Podrobnosti najdeš v detailu.';
+  if (selected === entry.id) setText($('#detail-announcement'), message);
+  toast(message);
+}
 async function pollRefresh(id, start = entryById(id)?.lastAttemptAt) {
   if(refreshing.has(id))return;
   refreshing.add(id);if(selected===id)renderDetail();
@@ -1740,12 +1756,7 @@ async function pollRefresh(id, start = entryById(id)?.lastAttemptAt) {
       const response=await api.command('get',{entry_id:id}),entry=api.toUI(response.data.entry);
       if(entry.lastAttemptAt && entry.lastAttemptAt!==start){
         await loadLive();
-        const verified = ['structured_offer_candidate', 'source_out_of_stock'].includes(entry.collectionReason);
-        const message = verified ? 'Kontrola ceny a dostupnosti je dokončená.' :
-          entry.collectionReason === 'unsupported_shop' ? 'Odkaz je uložený. Tento obchod Haven zatím neumí sledovat.' :
-          'Kontrola skončila bez ověřené ceny. Podrobnosti najdeš v detailu.';
-        if (selected === id) setText($('#detail-announcement'), message);
-        toast(message);
+        announceRefresh(entry);
         return;
       }
     }
