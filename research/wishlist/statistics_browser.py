@@ -22,9 +22,10 @@ from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 from playwright.sync_api import expect, sync_playwright
 
+from scripts import wishlist_offer_search as offer_search
 from scripts.wishlist_collection import Collection
 from scripts.wishlist_extract import gtin_key
-from scripts.wishlist_domain import Wishlist
+from scripts.wishlist_domain import Wishlist, stamp
 from scripts.wishlist_product_preview import PreviewServer
 from scripts.wishlist_web_domain import WebApplication
 from scripts.wishlist_web_gateway import Application, ROOT
@@ -76,6 +77,160 @@ async def fixture_image(payload, **_):
 
 
 
+def observe(collection, price, availability="in_stock", image_url=None):
+    claim = collection.handle({"protocol_version": 1, "operation": "collection.claim", "claim_id": uuid4().hex})
+    assert claim["code"] == "ok", claim
+    offer = {"name": "Syntetický produkt", "sku": "EXAMPLE-1", "price": price, "currency": "CZK" if price else None,
+             "availability": availability, "conditions_verification": "not_verified"}
+    result = {"status": "ok", "reason": "structured_offer_candidate" if price else "source_out_of_stock",
+              "http_status": 200, "retry_after": 0, "offer": offer}
+    if image_url:
+        result["image_url"] = image_url
+    completed = collection.handle({"protocol_version": 1, "operation": "collection.complete",
+                                   "job": claim["job"], "result": result})
+    assert completed["code"] == "ok", completed
+
+def check_offer_choice(context, origin, root, output, audit, errors):
+    """Use a separate local writer for each price combination, with the production UI."""
+    original = "https://www.momenti.cz/green-kettle/"
+    alternative = "https://www.fabini.cz/products/kettle?variant=green"
+    label = "Rychlovarná konvice 1,7 l s nastavitelnou teplotou a vyjímatelným filtrem · lesní zelená"
+    for case in ("cheaper", "tie", "unavailable", "history"):
+        now = datetime.now(timezone.utc) - timedelta(days=1, hours=2)
+        domain = Wishlist(root / f"{case}.sqlite3", bot_id="200001", owner_id="100001", web_enabled=True, clock=lambda: now)
+        application = WebApplication(domain)
+        collection = Collection(domain)
+        page = context.new_page()
+        page.on("pageerror", lambda error: errors.append(str(error)))
+
+        def call(operation, **args):
+            result = application.handle({"protocol_version": 1, "operation": "web." + operation,
+                                         "arguments": args, "request_id": uuid4().hex})
+            assert result["code"] == "ok", result
+            return result
+
+        try:
+            added = call("add", url=original, details={"label": label, "category": "home", "purchase_mode": "once"})
+            entry_id = added["entry_id"]
+            first_at = stamp(now)
+            observe(collection, "1000.00")
+            now += timedelta(hours=1)
+            saved = call("add_offer", entry_id=entry_id, expected_version=added["version"], url=alternative, same_variant=True)
+            observe(collection, "810.00")
+            now += timedelta(hours=23)
+            original_at = stamp(now)
+            if case in ("unavailable", "history"):
+                observe(collection, None, "out_of_stock")
+            else:
+                observe(collection, "750.00" if case == "tie" else "1000.00")
+            now += timedelta(hours=1)
+            if case == "history":
+                observe(collection, None, "out_of_stock")
+            else:
+                observe(collection, "750.00")
+            if case == "cheaper":
+                for shop, price in (("www.datart.cz", "965.00"), ("www.kulina.cz", "850.00"),
+                                    ("www.flamaro.cz", "910.00"), ("www.alza.cz", None)):
+                    saved = call("add_offer", entry_id=entry_id, expected_version=saved["version"],
+                                 url=f"https://{shop}/kettle-green.html", same_variant=True)
+                    observe(collection, price, "in_stock" if price else "out_of_stock")
+                # A discovery saved before the last shop was attached can still be present at the limit.
+                offer_search.save(domain.store.db, domain.owner_id, entry_id, {
+                    "status": "ready", "checked_shops": 1, "total_shops": 1,
+                    "offers": [{"url": "https://www.ifantazie.cz/green/", "name": label,
+                                "price": "725.00", "availability": "in_stock"}]}, now)
+            fail_detail = False
+
+            def respond(route):
+                request = route.request.post_data_json
+                if fail_detail and request["operation"] == "web.get":
+                    route.fulfill(status=503, json={"code": "unavailable"})
+                else:
+                    route.fulfill(json=application.handle(request))
+
+            page.route("**/api/command", respond)
+            page.set_viewport_size({"width": 390, "height": 844})
+            chosen = original if case in ("tie", "history") else alternative
+            shop = "momenti.cz" if chosen == original else "fabini.cz"
+            amount = "1 000" if case == "history" else "750"
+            page.goto(origin + "/wishlist/")
+            expect(page.locator(".item-meta a")).to_have_attribute("href", chosen)
+            page.locator('.product-row [data-action="purchase"]').click()
+            expect(page.locator("#field-price")).to_have_value("")
+            expect(page.locator("#use-last-price")).to_contain_text(f"{amount} Kč z {shop}")
+            page.keyboard.press("Escape")
+            page.locator(".item-title").click()
+            for direct in (False, True):
+                if direct:
+                    page.goto(origin + "/wishlist/items/" + entry_id)
+                expect(page.locator("#offers-title")).to_be_visible()
+                expect(page.locator(".detail-price strong")).to_have_text(f"{amount} Kč")
+                expect(page.locator("#open-shop")).to_have_attribute("href", chosen)
+                action = f"Otevřít {shop}" + ("" if case == "history" else " za 750 Kč")
+                expect(page.locator("#open-shop")).to_have_accessible_name(action)
+                expected_at = {"tie": original_at, "history": first_at}.get(case, stamp(now))
+                expect(page.locator(".detail-quote time")).to_have_attribute("datetime", expected_at)
+                if case == "history":
+                    expect(page.locator(".detail-price small")).to_have_text("Poslední známá cena")
+                    expect(page.locator(".watch-current")).to_contain_text("Zatím neověřena")
+                expect(page.locator(".shop-difference")).to_have_count(1 if case == "cheaper" else 0)
+                if case == "cheaper":
+                    expect(page.locator(".shop-difference")).to_contain_text("250 Kč")
+                    expect(page.locator(".shop-difference a")).to_have_attribute("href", original)
+                    expect(page.locator(".detail-quote .price-change")).to_contain_text("Zlevnilo o 60 Kč")
+                page.locator('.buying-actions [data-action="purchase"]').click()
+                expect(page.locator("#field-price")).to_have_value("")
+                expect(page.locator("#use-last-price")).to_contain_text(f"{amount} Kč z {shop}")
+                page.locator("#use-last-price").click()
+                expect(page.locator("#field-price")).to_have_value("1000,00" if case == "history" else "750,00")
+                page.locator("#field-price").fill("712,50")
+                expect(page.locator("#purchase-total")).to_contain_text("712,50")
+                page.keyboard.press("Escape")
+                page.get_by_role("button", name="Zahodit", exact=True).click()
+            if case == "unavailable":
+                # A successful list refresh must not mix a new quote with stale comparison rows.
+                fail_detail = True
+                page.get_by_role("button", name="Odebrat nabídku z fabini.cz").click()
+                expect(page.locator("#retry-history")).to_be_visible()
+                expect(page.locator("#open-shop")).to_have_attribute("href", original)
+                expect(page.locator(".tracked-shops")).to_have_count(0)
+                fail_detail = False
+                page.locator("#retry-history").click()
+                expect(page.locator(".watch-current")).to_contain_text("Zatím neověřena")
+                expect(page.locator(".detail-price small")).to_have_text("Poslední známá cena")
+            if case == "cheaper":
+                expect(page.locator(".watch-current")).to_contain_text("750")
+                expect(page.locator(".offer-search-results")).to_contain_text("725")
+                expect(page.locator(".offer-search-results")).to_contain_text("Hledáno")
+                expect(page.locator(".offer-search-results button")).to_have_count(0)
+                for width, height in ((1440, 1000), (390, 844), (320, 720)):
+                    page.set_viewport_size({"width": width, "height": height})
+                    page.evaluate("window.scrollTo(0,0)")
+                    jump = page.get_by_role("link", name="Obchody (6)")
+                    bounds = jump.bounding_box()
+                    assert bounds and bounds["y"] + bounds["height"] <= height, (width, bounds)
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    page.screenshot(path=str(output / f"wishlist-six-shops-{width}.png"), animations="disabled")
+                    jump.click()
+                    expect(page.locator("#offers-title")).to_be_focused()
+                    page.locator("#more-offers summary").click()
+                    rows = page.locator(".tracked-shops .offer-row")
+                    expect(rows).to_have_count(6)
+                    expect(rows.nth(0)).to_contain_text("fabini.cz")
+                    expect(rows.nth(1)).to_contain_text("kulina.cz")
+                    expect(rows.nth(4)).to_contain_text("Původní obchod")
+                    expect(rows.nth(5)).to_contain_text("Nedostupné")
+                    assert rows.nth(5).bounding_box()["y"] < page.locator("#price-history-title").bounding_box()["y"]
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    audit(f"six-shops-{width}", page)
+                    page.locator("#more-offers summary").click()
+                page.locator('a[href="#price-watch-title"]').click()
+                expect(page.locator("#price-watch-title")).to_be_focused()
+        finally:
+            page.close()
+            domain.close()
+
+
 def fixture(path):
     domain = Wishlist(path, bot_id="200001", owner_id="100001", web_enabled=True)
     application = WebApplication(domain)
@@ -97,21 +252,8 @@ def fixture(path):
                                           "target_cents": 75000})
     kettle["version"] = price_watch["version"]
 
-    def observe(price, availability="in_stock", image_url=None):
-        claim = collection.handle({"protocol_version": 1, "operation": "collection.claim", "claim_id": uuid4().hex})
-        assert claim["code"] == "ok", claim
-        offer = {"name": "Syntetický produkt", "sku": "EXAMPLE-1", "price": price, "currency": "CZK" if price else None,
-                 "availability": availability, "conditions_verification": "not_verified"}
-        result = {"status": "ok", "reason": "structured_offer_candidate" if price else "source_out_of_stock",
-                  "http_status": 200, "retry_after": 0, "offer": offer}
-        if image_url:
-            result["image_url"] = image_url
-        completed = collection.handle({"protocol_version": 1, "operation": "collection.complete",
-                                       "job": claim["job"], "result": result})
-        assert completed["code"] == "ok", completed
-
     for price, availability in (("1000.00", "in_stock"), ("750.00", "in_stock"), (None, "out_of_stock"), ("750.00", "in_stock")):
-        observe(price, availability)
+        observe(collection, price, availability)
         if availability == "out_of_stock":
             watch = call("set_restock_watch", {"entry_id": kettle["entry_id"], "expected_version": kettle["version"], "enabled": True})
             kettle["version"] = watch["version"]
@@ -124,11 +266,11 @@ def fixture(path):
     kettle["version"] = price_watch["version"]
     call("add_offer", {"entry_id": kettle["entry_id"], "expected_version": kettle["version"],
                        "url": "https://www.fabini.cz/products/synthetic-alternative", "same_variant": True})
-    observe("850.00")
+    observe(collection, "850.00")
     check_at = now - timedelta(hours=1)
     call("add", {"url": "https://www.fabini.cz/synthetic-fixture/", "details": {
         "label": "Testovací pánev", "category": "home", "purchase_mode": "once"}})
-    observe("1250.00", image_url="https://www.fabini.cz/synthetic.png")
+    observe(collection, "1250.00", image_url="https://www.fabini.cz/synthetic.png")
     check_at = now
     entry = call("add", {"url": "https://shop.example.com/item", "details": {
         "label": "Testovací lampa", "category": "home", "purchase_mode": "recurring"}})["data"]["entry"]
@@ -164,7 +306,7 @@ def check_font_startup(context, origin, output):
             with page.expect_request(lambda request: request.url.endswith("/general-sans.woff2")):
                 page.goto(origin + "/wishlist/", wait_until="domcontentloaded")
             startup = page.locator(".startup-skeleton").first
-            heading = page.locator("h1")
+            heading = page.locator("#overview h1")
             add = page.locator("#add-button")
             expect(startup).to_be_visible()
             expect(heading).to_be_hidden()
@@ -188,7 +330,7 @@ def check_font_startup(context, origin, output):
             if finish_in_time:
                 expect(page.locator("html")).to_have_attribute("data-general-sans", "")
             else:
-                geometry = """() => [...document.querySelectorAll('h1, #add-button, #search')].map(node => {
+                geometry = """() => [...document.querySelectorAll('#overview h1, #add-button, #search')].map(node => {
                     const {fontFamily, fontSize} = getComputedStyle(node);
                     return [fontFamily, fontSize, node.getBoundingClientRect().toJSON()];
                 })"""
@@ -294,15 +436,16 @@ def main():
                             operations.append(request.post_data_json.get("operation"))
                     page.on("request", record)
                     a11y = {}
-                    def audit(name):
+                    def audit(name, target=page):
                         if not args.axe:
                             return
-                        page.evaluate(args.axe.read_text())
-                        report = page.evaluate("""async () => (await axe.run({
+                        target.evaluate(args.axe.read_text())
+                        report = target.evaluate("""async () => (await axe.run({
                           runOnly: {type: 'tag', values: ['wcag2a','wcag2aa','wcag21aa','wcag22aa']}
                         })).violations.map(({id, nodes}) => ({id, targets:nodes.map(node => node.target)}))""")
                         a11y[name] = report
 
+                    check_offer_choice(context, shared["origin"], root, args.output, audit, errors)
                     page.clock.install()
                     page.add_init_script("""(() => {
                         const request = window.fetch;
@@ -552,19 +695,22 @@ def main():
                     expect(direct.locator("#overview")).to_be_hidden()
                     direct.close()
                     assert "web.find_offers" not in operations
-                    find_offers = page.get_by_role("button", name="Najít další nabídky")
+                    find_offers = page.get_by_role("button", name="Najít další obchody")
                     find_offers.focus()
                     page.keyboard.press("Enter")
                     results = page.locator(".offer-search-results")
-                    expect(results).to_contain_text("Ověřené podle EAN")
+                    expect(results).to_contain_text("Nalezeno podle EAN")
                     expect(results).to_contain_text("725")
+                    expect(results).to_contain_text("Hledáno")
+                    expect(page.locator(".watch-current")).to_contain_text("750")
+                    expect(page.locator("#open-shop")).to_have_attribute("href", "https://www.momenti.cz/synthetic-fixture/")
                     expect(find_offers).to_be_focused()
                     assert operations.count("web.find_offers") == 1
                     for width, height in ((1440, 1100), (390, 844), (320, 720)):
                         page.set_viewport_size({"width": width, "height": height})
                         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                         if width != 320:
-                            page.get_by_role("region", name="Nabídky v obchodech").screenshot(
+                            page.get_by_role("region", name="Sledované obchody").screenshot(
                                 path=str(args.output / f"wishlist-offer-discovery-{width}.png"))
                     audit("offer-discovery-mobile")
                     add_result = results.get_by_role("button", name="Přidat nabídku z ifantazie.cz")
@@ -880,10 +1026,12 @@ def main():
                     expect(page.get_by_text("Čeká na další ověření ceny a dostupnosti.")).to_be_visible()
                     expect(page.locator(".detail-price small")).to_have_text("Poslední známá cena")
                     expect(page.locator("svg.chart")).to_be_visible()
-                    expect(page.locator(".offer-price").first).to_contain_text(page.locator(".detail-price time").inner_text())
+                    page.locator("#more-offers summary").click()
+                    expect(page.locator(".offer-price").first).to_be_visible()
+                    expect(page.locator(".offer-price").first).to_contain_text(page.locator(".detail-quote time").inner_text())
                     page.clock.run_for(2100)
                     expect(page.locator('#detail-announcement')).to_contain_text("bez ověřené ceny")
-                    expect(page.locator(".product-signals .price-change")).to_have_count(0)
+                    expect(page.locator(".detail-quote .price-change")).to_have_count(0)
                     expect(page.locator(".product-signals .stock")).to_contain_text("Poslední stav")
                     page.keyboard.press("Escape")
                     expect(kettle_row.locator(".price-change")).to_have_count(0)
@@ -897,7 +1045,7 @@ def main():
                     expect(page.get_by_text("Čeká na další ověření ceny a dostupnosti.")).not_to_be_visible()
                     expect(page.locator(".detail-price small")).to_have_text("Poslední známá cena")
                     expect(page.locator(".detail-price strong")).to_contain_text("1 250")
-                    price_date = page.locator(".detail-price time").inner_text()
+                    price_date = page.locator(".detail-quote time").inner_text()
                     assert price_date and price_date != "Zatím neověřeno"
                     expect(page.locator(".product-signals .stock")).to_contain_text("Poslední stav")
                     expect(page.locator(".watch-current")).to_contain_text("Zatím neověřena")
@@ -921,7 +1069,9 @@ def main():
                         "browser": browser.version, "viewports": [width for width, _ in VIEWPORTS],
                         "same_origin_fonts": bool(args.fonts),
                         "stable_startup_with_delayed_fonts": bool(args.fonts),
-                        "checks": ["list and visible photos reveal together", "failed, slow and offscreen photos",
+                        "checks": ["matched shop link, amount, time and purchase form via list and direct URL",
+                                   "tie, unavailable original, historical price, six shops and unconfirmed EAN result",
+                                   "list and visible photos reveal together", "failed, slow and offscreen photos",
                                    "shared skeleton styling and reduced motion",
                                    "purchase summaries absent", "no automatic aggregate requests", "list filters",
                                    "search and empty result", "purchase history retained", "purchase recording",

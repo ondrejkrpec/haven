@@ -122,10 +122,19 @@ export function priceHistory(histories, at, days) {
     average: daily.length ? Math.round([...combined.values()].reduce((sum, day) => sum + day.sum / day.shops, 0) / daily.length) : null,
   };
 }
+function currentOffers(offers) {
+  return offers.filter(offer => offer.current_price_cents != null).sort((a,b) =>
+    a.current_price_cents - b.current_price_cents || Number(Boolean(b.primary)) - Number(Boolean(a.primary)));
+}
+
+export function offerGroups(offers) {
+  const priced = currentOffers(offers);
+  return {visible:priced.slice(0,2), more:[...priced.slice(2), ...offers.filter(o => o.current_price_cents == null)]};
+}
+
 export function offerComparison(offers, histories, at) {
-  const priced = offers.filter(offer => offer.current_price_cents != null);
-  const best = priced.reduce((lowest, offer) =>
-    lowest == null || offer.current_price_cents < lowest.current_price_cents ? offer : lowest, null);
+  const priced = currentOffers(offers);
+  const best = priced[0] ?? null;
   const history = priceHistory(priced.map(offer => histories?.get(offer.id) ?? []), at, 90);
   return {best, average:history.average, shops:history.shops, days:history.daily.length};
 }
@@ -181,7 +190,12 @@ export function overviewSignals(entry, now) {
   } : entry;
   const result = signals(source, now);
   const last = entry.observations.at(-1);
-  return {...result, source, price:result.current ?? (offer ? offer.last_price_cents : last?.cents),
+  // Only compare two current quotes. A shop difference is separate from
+  // a change in the selected shop's own price over time.
+  const original = entry.stats90?.current;
+  const difference = offer && !offer.primary && result.current != null && original > result.current
+    ? original - result.current : null;
+  return {...result, source, difference, price:result.current ?? (offer ? offer.last_price_cents : last?.cents),
     priceAt:offer ? offer.last_price_at : last?.at};
 }
 

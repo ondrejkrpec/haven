@@ -109,7 +109,8 @@ class GatewayTests(unittest.TestCase):
         self.app.preview_transport.assert_not_called()
         result = self.call("/api/command", method="POST", payload=request, headers=headers)
         self.assertEqual(result["status"], "200 OK")
-        self.assertEqual(json.loads(result["body"])["data"], {"status": "ready", "offers": [], "entry_version": 3})
+        self.assertEqual(json.loads(result["body"])["data"], {"status": "ready", "offers": [], "entry_version": 3,
+                                                              "checked_at": "1970-01-01T02:46:40Z"})
         self.app.transport.assert_called_once_with(self.app.config, direct)
         self.app.preview_transport.assert_called_once_with(endpoint, request | {"arguments": source}, timeout=25)
 

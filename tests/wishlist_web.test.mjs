@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createEntry, priceStats, priceHistory, offerComparison, comparison, parseMoney, endOfDay, recordPurchase,
+import {createEntry, priceStats, priceHistory, offerComparison, offerGroups, comparison, parseMoney, endOfDay, recordPurchase,
   correctPurchase, voidPurchase, removeEntry, restoreEntry, resumeNotifications,
   remainingDays, visibleEntries, updateEntry, purchaseStatistics, statisticsPeriod,
   shiftStatisticsDate, money, signals, overviewSignals} from '../web/wishlist/model.mjs';
@@ -26,6 +26,47 @@ test('overview price and filters use the same verified offer', () => {
   assert.equal(known.current, null);
   assert.equal(known.price, 10000);
   assert.equal(known.source.url, e.url);
+});
+test('the displayed offer carries its own clock, change, price and comparison with the original shop', () => {
+  const e = entry();
+  e.collection = 'ok';
+  e.stats90 = {current:100000,price_change:{at:now,delta:20000}};
+  e.observations = [{at:now,cents:100000}];
+  const at = '2026-11-18T09:10:00.000Z';
+  e.overviewOffer = {primary:false,url:'https://other.example.com/green',status:'ok',
+    checked_at:at,last_price_at:at,availability:'in_stock',current_price_cents:75000,
+    last_price_cents:75000,price_change:{at,delta:-1500},stock_change:{at,previous:'out_of_stock'}};
+  e.automaticOffers = {status:'ready',offers:[{price:'725.00'}]};
+  const quote = overviewSignals(e, now);
+  assert.equal(quote.source.url,e.overviewOffer.url);
+  assert.equal(quote.source.checkedAt,at);
+  assert.equal(quote.price,75000);
+  assert.equal(quote.change.delta,-1500);
+  assert.equal(quote.stockChange.previous,'out_of_stock');
+  assert.equal(quote.difference,25000);
+  e.stats90.current = null;
+  assert.equal(overviewSignals(e,now).difference,null);
+  e.overviewOffer = {primary:true,status:'failed',last_price_cents:100000,current_price_cents:null,last_price_at:at};
+  const known = overviewSignals(e,now);
+  assert.equal(known.current,null);
+  assert.equal(known.priceAt,at);
+  assert.equal(known.source.url,e.url);
+  assert.equal(known.difference,null);
+});
+
+test('tracked shops show the two lowest current prices first and keep unpriced shops in the disclosure', () => {
+  const original = {id:'A',primary:true,current_price_cents:75000};
+  const offers = [
+    {id:'B',current_price_cents:null,last_price_cents:100},
+    {id:'C',current_price_cents:75000}, {id:'D',current_price_cents:78000},
+    original, {id:'E',current_price_cents:72000}, {id:'F',current_price_cents:null},
+  ];
+  const {visible, more} = offerGroups(offers);
+  assert.deepEqual(visible.map(o=>o.id),['E','A']);
+  assert.deepEqual(more.map(o=>o.id),['C','D','B','F']);
+  assert.equal(offers[0].id,'B');
+  assert.deepEqual(offerGroups([offers[0],original]),{visible:[original],more:[offers[0]]});
+  assert.equal(offerGroups([offers[0]]).visible.length,0);
 });
 test('first observed price immediately establishes the average and minimum', () => {
   const e = entry(); e.collection='ok'; e.observations.push({at:now,cents:80000});
