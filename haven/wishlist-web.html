@@ -624,13 +624,22 @@ sudo tailscale serve status --json</code></pre>
 <h2 id="_manually_attach_an_offer"><a class="anchor" href="#_manually_attach_an_offer"></a>Manually attach an offer</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>In the detail of an active item, use <strong>Přidat nabídku</strong> to preview a product link from another supported shop. Check the product and confirm the exact variant before saving. The preview checks the submitted link and the owner confirms that its variant matches the original. Each shop has its own collection schedule, price and availability. The offers table marks the cheapest quote when at least two current prices can be compared. Offers with a failed or overdue check, an out-of-stock result or a discontinued product are excluded from the comparison. A price can still have unverified availability, which the offer row shows explicitly.</p>
+<p>In the detail of an active item, use <strong>Přidat nabídku</strong> to preview a product link from another supported shop. Check the product and confirm the exact variant before saving. The preview checks the submitted link and the owner confirms that its variant matches the original. Each shop has its own collection schedule, price and availability. Offers with a failed or overdue check, an out-of-stock result or a discontinued product are excluded from the comparison. A price can still have unverified availability, which the offer row shows explicitly.</p>
 </div>
 <div class="paragraph">
 <p>The original link, purchase reference and Telegram view use the original shop. You can attach up to five additional shops, with one active offer per shop. Removing an alternative stops its collection and retains its price history. Adding back the exact saved URL resumes collection and requires a new check before it can compete on price.</p>
 </div>
 <div class="paragraph">
-<p>The detail of an active item with alternatives shows the cheapest currently verified price and its shop, even when only one offer has a current price. If that offer is from another shop, the detail links to it alongside the original link. The 90-day summary uses prices from shops with a current verified price and shows how many shops and measured days contribute. It gives each measured shop equal weight within a Prague calendar day and each measured day equal weight within the period. When no current quote is available, the detail can show a labelled last known price from the original shop.</p>
+<p>The overview and detail use the same lowest current quote, with the original shop winning ties. The detail shows that shop&#8217;s availability, Prague check time and price changes. Its main link opens the exact offer at the displayed price. A separate difference against the original shop appears only when both prices are current. Without a current quote, the main link omits the amount and the detail can show the original shop&#8217;s dated last known price.</p>
+</div>
+<div class="paragraph">
+<p>The purchase form starts with a blank price. From either view, choose the button naming the shop and amount to copy the displayed price, or enter the amount actually paid. A historical suggestion includes its date. The amount remains editable.</p>
+</div>
+<div class="paragraph">
+<p>For multiple offers, jump to <strong>Sledované obchody</strong> from the detail header. Above the chart, the two lowest current prices appear first. Expand the remaining shops to see other current quotes and shops without a current price. The original shop is labelled. The header also links to the watch settings when available.</p>
+</div>
+<div class="paragraph">
+<p>The 90-day summary uses prices from shops with a current verified price and shows how many shops and measured days contribute. It gives each measured shop equal weight within a Prague calendar day and each measured day equal weight within the period.</p>
 </div>
 <div class="paragraph">
 <p>Migration 10 preserves the original offer IDs and dependent history. Use the guarded wishlist web playbook with a verified backup and schema-10-compatible recovery tools. Verify a fresh backup after an upgrade. Older application code requires a compatible database snapshot.</p>
@@ -650,16 +659,16 @@ sudo tailscale serve status --json</code></pre>
 <h2 id="_find_offers_in_other_shops"><a class="anchor" href="#_find_offers_in_other_shops"></a>Find offers in other shops</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>On an active item&#8217;s detail page, use <strong>Najít další nabídky</strong>. Haven looks for the same product in the Momenti, iFantazie, Fabini, Czech Roborock, Kulina, Potten &amp; Pannen, Datart and Flamaro catalogs, skipping shops already attached to the item. The original offer must come from one of those shops and provide a verifiable GTIN for the exact saved variant. Flamaro can verify a missing barcode for supported Weber articles using the Czech manufacturer&#8217;s detail. If searching by EAN yields no links in a store that supports title searches, Terra can suggest a shorter query from the public product title.</p>
+<p>On an active item&#8217;s detail page, use <strong>Najít další obchody</strong>. Haven looks for the same product in the Momenti, iFantazie, Fabini, Czech Roborock, Kulina, Potten &amp; Pannen, Datart and Flamaro catalogs, skipping shops already attached to the item. The original offer must come from one of those shops and provide a verifiable GTIN for the exact saved variant. Flamaro can verify a missing barcode for supported Weber articles using the Czech manufacturer&#8217;s detail. If searching by EAN yields no links in a store that supports title searches, Terra can suggest a shorter query from the public product title.</p>
 </div>
 <div class="paragraph">
-<p>Haven shows a result only when the source exposes the same valid code for the exact variant. For Kulina it searches the public Czech Heureka feed by EAN and verifies the exact URL, price and availability in the feed. Other stores use verified product pages. Choose <strong>Přidat</strong>, check the variant in the existing form and save it to start normal price collection. Searching runs once per click and writes nothing to the wishlist. If a shop cannot be checked, the result tells you that the search was incomplete.</p>
+<p>Haven shows a result only when the source exposes the same valid code for the exact variant. For Kulina it searches the public Czech Heureka feed by EAN and verifies the exact URL, price and availability in the feed. Other stores use verified product pages. <strong>Nalezeno podle EAN</strong> shows suggestions and the search time separately from tracked shops. Choose <strong>Přidat</strong>, confirm the exact variant and save it to include the shop in collection, price comparisons and watches. At six tracked shops, remove an alternative before adding another. Searching runs once per click and writes nothing to the wishlist. If a shop cannot be checked, the result tells you that the search was incomplete.</p>
 </div>
 <div class="paragraph">
 <p>The search uses the owner-authenticated gateway and isolated preview worker. See <a href="adr/0021-wishlist-offer-discovery.html" class="xref page">ADR 0021</a> for the verification rules.</p>
 </div>
 <div class="paragraph">
-<p>When you add an item on the web from an eligible catalog, Haven queues the same search in the background. The detail shows progress and displays the saved results when you return. The result records when the offers were checked. Choosing one opens a fresh preview and asks you to confirm the same variant. Telegram intake and items saved before this release can use <strong>Najít další nabídky</strong>.</p>
+<p>When you add an item on the web from an eligible catalog, Haven queues the same search in the background. The detail shows progress and displays the saved results when you return. The result records when the offers were checked. Choosing one opens a fresh preview and asks you to confirm the same variant. Telegram intake and items saved before this release can use <strong>Najít další obchody</strong>.</p>
 </div>
 <div class="paragraph">
 <p>When Kulina, Potten &amp; Pannen, Datart or Flamaro is first available for discovery, Haven queues one search for eligible active items already in the wishlist. This includes existing links from the new shop and items with a verified barcode in another supported catalog. Existing pending searches keep their place. Saved suggestions are refreshed through the same bounded queue and still require confirmation before attaching an offer.</p>
