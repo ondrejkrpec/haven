@@ -497,7 +497,7 @@
 <p>For every hop, resolve once and reject the entire answer if any address is nonpublic or a disallowed mapped/tunnel/translation address. Connect the exact checked numeric sockaddr and verify its peer while retaining the original hostname for TLS SNI/certificate verification. DNS and slow streams are bounded by the whole-process deadline and ten-second socket timeouts.</p>
 </div>
 <div class="paragraph">
-<p>Fabini and Kulina use the system <code>/usr/bin/curl</code> HTTPS/HTTP2 transport. The full DNS answer is checked by the same validator and curl receives only the selected numeric address through <code>--resolve</code>, retaining the original host for TLS verification. It requires curl 8.4.0 or newer with HTTP2 support; preparation checks that prerequisite without installing or upgrading OS packages. Runtime validation fails closed if that executable is missing or unsuitable. This system component follows the host&#8217;s package maintenance policy, separately from the hash-pinned Python dependencies.</p>
+<p>Kulina and the direct Fabini client use the system <code>/usr/bin/curl</code> HTTPS/HTTP2 transport. The full DNS answer is checked by the same validator and curl receives only the selected numeric address through <code>--resolve</code>, retaining the original host for TLS verification. It requires curl 8.4.0 or newer with HTTP2 support; preparation checks that prerequisite without installing or upgrading OS packages. Runtime validation fails closed if that executable is missing or unsuitable. This system component follows the host&#8217;s package maintenance policy, separately from the hash-pinned Python dependencies.</p>
 </div>
 <div class="paragraph">
 <p>The curl subprocess has a clean environment, disabled user configuration/netrc/proxies, an unchanged identifying User-Agent and a single URL supplied through stdin. Globbing, automatic redirects and retries are disabled. Each hop gets a fresh bounded process: ten-second connection/low-speed limits, thirty-second transfer limit, the outer forty-second collection worker deadline, a 4 MiB streaming body limit for product pages (512 KiB for photos) and a 64 KiB accepted-header limit. Error bodies cannot supply a price. Header/status, encoding, content length, redirects, exact variant and structured-data validation still run in the existing worker. Real HTTP 429/Retry-After responses retain the existing host-wide scheduling delay; there is no immediate fallback request. See the <a href="https://github.com/curl/curl/blob/curl-8_18_0/docs/cmdline-opts/resolve.md">curl resolve contract</a> and <a href="https://github.com/curl/curl/blob/curl-8_18_0/docs/cmdline-opts/max-filesize.md">streaming-size-limit version boundary</a>.</p>
@@ -633,6 +633,20 @@
 </div>
 <div class="paragraph">
 <p>Set <code>haven_wishlist_roborock_browser_enabled: true</code> in the wishlist web deployment configuration to use the prepared isolated Chromium service for Roborock preview, collection and catalog searches. The browser requests the public document without JavaScript and uses the same bounded JSON-LD extractor as direct collection. Its egress is limited to this shop for these requests. A server response with <code>Retry-After</code> postpones subsequent requests.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_fabini_product_reads"><a class="anchor" href="#_fabini_product_reads"></a>Fabini product reads</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Set <code>haven_wishlist_fabini_browser_enabled: true</code> in the private wishlist web deployment variables to use the prepared isolated Chromium service for Fabini. This selects the browser before the first product or catalog request. A rejected request never triggers an immediate retry through another client. Installations without this option retain the direct HTTP/2 client.</p>
+</div>
+<div class="paragraph">
+<p>The browser reads only the requested public document on <code>www.fabini.cz</code> with scripts and subresources disabled. The same JSON-LD rules apply to preview and collection. An explicit variant must match exactly. A plain product link requires a single variant linked to the canonical product. Collection still checks the saved SKU and currency. Catalog suggestions require a matching GTIN and owner confirmation.</p>
+</div>
+<div class="paragraph">
+<p>The browser shares a shop&#8217;s Retry-After across product checks, previews and catalog searches. Fabini and Roborock have separate deadlines. Discovery serializes their requests to the single browser worker. The existing durable collection schedule and preview cooldowns still apply.</p>
 </div>
 </div>
 </div>
