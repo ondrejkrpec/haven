@@ -305,8 +305,6 @@ function row(entry, measured) {
   const {source, current, price, priceAt, change, stockChange} = measured;
   const id = escape(entry.id), name = escape(entry.name), days = remainingDays(entry);
   const shop = shopName(source.url);
-  const alzaPriceVerified = shop === 'alza.cz' && source.availability === 'unknown' &&
-    source.collection === 'ok' && current != null;
   const type = entry.removedAt ? 'restore' : entry.state === 'active' ? 'purchase' : null;
   const actionLabel = type === 'restore' ? 'Obnovit' : 'Zapsat nákup';
   const knownOnly = price != null && current == null;
@@ -319,7 +317,7 @@ function row(entry, measured) {
       ${failedCheck(source) ? '<span aria-hidden="true"> ⚠</span><span class="sr-only"> Kontrola ceny se nepodařila</span>' : ''}</span></a>
     <div class="item-meta">
       <a href="${escape(source.url)}" data-shop="${id}" target="_blank" rel="noopener noreferrer">${escape(shop)}</a>
-      ${alzaPriceVerified ? '<span class="verified-price">Cena ověřena</span>' : availability(source, stockChange, true)}
+      ${availability(source, stockChange, true)}
       ${days ? `<button type="button" class="text-button mute-button" data-action="unmute" data-id="${id}" aria-label="Obnovit upozornění pro ${name}; pozastavena ještě ${days} dní">Ztlumeno · ${days} d</button>` : ''}
     </div>
     <div class="product-price">

@@ -585,10 +585,12 @@ class WebDomainTests(unittest.TestCase):
         self.now += timedelta(days=1)
         picture = "https://image.alza.cz/products/SYN-1/SYN-1.jpg"
         complete({"status": "ok", "reason": "structured_offer_candidate", "http_status": 200, "retry_after": 0,
-                  "offer": {**offer, "price": "290.00"}, "image_url": picture,
+                  "offer": {**offer, "price": "290.00", "availability": "out_of_stock"}, "image_url": picture,
                   "history": [*days[1:], [current_day, "100.00"], [self.now.date().isoformat(), "290.00"]]})
         projected = self.get({"entry_id": entry_id})
         self.assertEqual(projected["stats90"]["average"], 20000)
+        self.assertEqual(projected["latest_availability"]["availability"], "out_of_stock")
+        self.assertIsNone(projected["offers"][0]["current_price_cents"])
         self.assertEqual(projected["image"], "/wishlist/api/image/i/" + entry_id[3:])
         self.assertNotIn(picture, str(projected))
         history = self.call("history", {"entry_id": entry_id})["data"]["history"]

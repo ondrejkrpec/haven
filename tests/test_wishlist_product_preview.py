@@ -306,6 +306,25 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await server.close()
 
+    async def test_alza_stock_enriches_a_preview_and_preserves_price_on_error(self):
+        url = "https://www.alza.cz/synthetic?dq=100000000"
+        offer = {"name": "Syntetický produkt", "price": "127.00", "currency": "CZK", "availability": "unknown"}
+        fetcher = AsyncMock(return_value={"status": "ok", "http_status": 200, "retry_after": 0, "offer": offer})
+        endpoint = {"socket": "/tmp/synthetic-browser.sock", "service_uid": 2001}
+        for browser_result, expected in (
+                ({"http_status": 200, "retry_after": 0, "availability": "out_of_stock"}, "out_of_stock"),
+                ({"http_status": 403, "retry_after": 0, "availability": "in_stock"}, "unknown"),
+                (TimeoutError(), "unknown")):
+            with self.subTest(browser_result=browser_result):
+                server = PreviewServer("/tmp/not-used.sock", ingress_uid=1000, fetcher=fetcher,
+                                       alza_history_enabled=True, alza_stock_browser=endpoint)
+                with patch("scripts.wishlist_collector.request", side_effect=[browser_result]) as read:
+                    data = (await server.respond(request(url)))["data"]
+                read.assert_awaited_once_with(endpoint, {"protocol_version": 1, "operation": "browser.alza_stock",
+                                                         "url": url}, timeout=14)
+                self.assertEqual((data["price"], data["availability"]), ("127.00", expected))
+                self.assertEqual(offer["availability"], "unknown")
+
     async def test_opted_in_alza_returns_a_read_only_preview_without_source_or_history(self):
         url = "https://www.alza.cz/maxi/synthetic-d100000000.htm"
         picture = "https://image.alza.cz/products/SYN-1/SYN-1.jpg"

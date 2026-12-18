@@ -24,7 +24,7 @@ from scripts.wishlist_media import FABINI, ROBOROCK
 from scripts.wishlist_protocol import MAX_FRAME, close_writer, decode, peer_uid
 from scripts.wishlist_process import clean_managed_group, descendants, kill_snapshot, managed_group, process_start
 from scripts.wishlist_socket import PeerServer, socket_path
-from scripts import wishlist_vilgain
+from scripts import wishlist_alza_history as alza_history, wishlist_vilgain
 
 WORKER_DEADLINE = 65
 
@@ -43,7 +43,10 @@ def validate_admission(request):
     if not isinstance(url, str) or not 1 <= len(url) <= 4096:
         raise ValueError("browser_request")
     keys = {"protocol_version", "operation", "url"}
-    if operation == "browser.preview" and set(request) == keys:
+    if operation == alza_history.STOCK_OPERATION and set(request) == keys:
+        shop = alza_history.SHOP
+        alza_history.product(url)
+    elif operation == "browser.preview" and set(request) == keys:
         shop = urlsplit(url).hostname
         if shop != wishlist_vilgain.SHOP and shop not in SHOPIFY:
             raise ValueError("browser_destination")
@@ -73,12 +76,17 @@ def validate_admission(request):
 
 
 def browser_failure(request, reason, *, retry_after=0):
+    if request["operation"] == alza_history.STOCK_OPERATION:
+        return {"availability": "unknown", "http_status": None, "retry_after": retry_after}
     if request["operation"] == "browser.catalog":
         return {"http_status": None, "retry_after": retry_after, "urls": None}
     return failure(reason, retry_after=retry_after)
 
 
 def validate_browser_result(result, request):
+    if request["operation"] == alza_history.STOCK_OPERATION:
+        alza_history.validate_stock(result)
+        return
     if request["operation"] == "browser.catalog":
         urls = result.get("urls")
         if (set(result) != {"http_status", "retry_after", "urls"}
@@ -148,8 +156,11 @@ async def render(config, admission):
     preview = admission["operation"] == "browser.preview"
     catalog = admission["operation"] == "browser.catalog"
     shopify = shop in SHOPIFY
+    alza_stock = admission["operation"] == alza_history.STOCK_OPERATION
     hosts = {shop} if shopify else VILGAIN_HOSTS if vilgain else ALZA_HOSTS
     url = f"https://{shop}" + shopify_search_path(admission["query"]) if catalog else admission["url"]
+    if alza_stock:
+        _, url = alza_history.product(url)
     if shopify and not catalog:
         url = product_link(shop, url)
     tasks = set()
@@ -166,7 +177,7 @@ async def render(config, admission):
     display_process = None
     display_reader = None
     try:
-        async with asyncio.timeout(12 if shopify else 25 if preview else 60), AsyncExitStack() as stack:
+        async with asyncio.timeout(12 if shopify or alza_stock else 25 if preview else 60), AsyncExitStack() as stack:
             temporary = stack.enter_context(tempfile.TemporaryDirectory(prefix="haven-browser-"))
             root = Path(temporary)
             for name in ("home", "cache", "tmp"):
@@ -244,6 +255,8 @@ async def render(config, admission):
                         return await read_shopify(page, shop, url, preview=preview, catalog=catalog)
                     if vilgain:
                         return await render_vilgain(page, url, preview=preview)
+                    if alza_stock:
+                        return await read_alza_stock(page, url)
                     response = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
                     status = response.status if response is not None else None
                     if status in (401, 403, 429):
@@ -276,6 +289,20 @@ async def render(config, admission):
             except TimeoutError:
                 display_process.kill()
                 await display_process.wait()
+
+
+async def read_alza_stock(page, url):
+    response = await page.goto(url, wait_until="domcontentloaded", timeout=6500)
+    status = response.status if response is not None else None
+    delay = retry_delay(response.headers.get("retry-after")) if response is not None else 0
+    availability = "unknown"
+    if status == 200 and identity(page.url) == identity(url):
+        label = page.locator('[data-testid*="availability-availabilityText"]:visible:text-matches("[^ ]")')
+        await label.wait_for(timeout=3000)
+        labels = await label.all_inner_texts()
+        if identity(page.url) == identity(url):
+            availability = alza_history.visible_stock(labels)
+    return {"http_status": status, "retry_after": delay, "availability": availability}
 
 
 async def read_shopify(page, shop, url, *, preview, catalog):
@@ -359,7 +386,7 @@ class BrowserServer(PeerServer):
 
     async def respond_to_peer(self, request, uid):
         operations = {"browser.fetch"} if uid == self.ingress_uid else {"browser.preview", "browser.catalog"}
-        if not isinstance(request, dict) or request.get("operation") not in operations:
+        if not isinstance(request, dict) or request.get("operation") not in operations | {alza_history.STOCK_OPERATION}:
             return self.response(None, "denied")
         return await self.respond(request)
 
@@ -393,7 +420,9 @@ class BrowserServer(PeerServer):
                 return browser_failure(request, "network_failed")
             result = decode(output)
             validate_browser_result(result, request)
-            if shop in SHOPIFY and (delay := result["retry_after"] or (60 if result["http_status"] == 429 else 0)):
+            stock = request["operation"] == alza_history.STOCK_OPERATION
+            if (shop in SHOPIFY or stock) and (
+                    delay := result["retry_after"] or ((86400 if stock else 60) if result["http_status"] == 429 else 0)):
                 self.retry_until[shop] = time.monotonic() + delay
             return result
         except TimeoutError:

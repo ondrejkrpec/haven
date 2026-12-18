@@ -67,7 +67,7 @@ def validate_result(result, *, shop=None):
             or any(not isinstance(offer[key], str) or not 1 <= len(offer[key]) <= maximum
                    or any(ord(c) < 32 for c in offer[key])
                    for key, maximum in (("name", 200), ("sku", 100)))
-            or (offer["availability"] != "unknown" if has_history else offer["availability"] not in AVAILABILITY.values())
+            or offer["availability"] not in (alza_history.STOCK_STATES if has_history else AVAILABILITY.values())
             or offer["conditions_verification"] != "not_verified"):
         raise ValueError("collection_offer")
     if result["reason"] == "source_out_of_stock":
@@ -89,7 +89,8 @@ def pinned_variant(db, offer_id):
         ORDER BY a.sequence DESC LIMIT 1""", (offer_id, alza_history.ADAPTER)).fetchone()
     saved = db.execute("SELECT value FROM metadata WHERE key=?", ("collection_availability:" + offer_id,)).fetchone()
     availability = json.loads(saved[0]) if saved else {}
-    sku = availability.get("sku") if availability.get("availability") != "unknown" else None
+    sku = availability.get("sku") if (availability.get("availability") != "unknown"
+                                     and availability.get("adapter") != alza_history.ADAPTER) else None
     # Migrated Roborock observations retain the previous merchant's SKU in history.
     if previous and (previous["shop_host"] != ROBOROCK or previous["adapter"] != "roborock-shopify-v1"):
         sku = previous["sku"]
@@ -285,6 +286,7 @@ class Collection:
                     stock_change = {"at": current, "previous": prior_stock}
                 db.execute("INSERT OR REPLACE INTO metadata VALUES (?, ?)", (key, canonical({
                     "sku": candidate["sku"], "availability": current_stock, "checked_at": current,
+                    **({"adapter": alza_history.ADAPTER} if imported else {}),
                     **({"change": stock_change} if stock_change else {}),
                     **({"image_url": result["image_url"]} if "image_url" in result else {})})))
                 if candidate["price"] is not None:

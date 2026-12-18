@@ -12,6 +12,8 @@ SHOP = "www.alza.cz"
 SOURCE = "api.hlidacshopu.cz"
 MAX_BYTES = 512 * 1024
 WINDOW = 90
+STOCK_OPERATION = "browser.alza_stock"
+STOCK_STATES = frozenset({"unknown", "in_stock", "out_of_stock", "backorder", "preorder", "discontinued"})
 CATALOG_PATH = r"/(?:[A-Za-z0-9][A-Za-z0-9_-]*/)*[A-Za-z0-9][A-Za-z0-9_-]*"
 PRODUCT_ID = r"[1-9][0-9]{0,11}"
 
@@ -24,6 +26,31 @@ def product(url):
         if len(query) == 1 and query[0][0] == "dq" and re.fullmatch(PRODUCT_ID, query[0][1]) and re.fullmatch(CATALOG_PATH, path):
             return query[0][1], f"https://{SHOP}{path}?dq={query[0][1]}"
     raise ValueError("alza_history_product")
+
+
+def visible_stock(labels):
+    if len(labels) != 1:
+        return "unknown"
+    label = " ".join(labels[0].casefold().split())
+    if re.fullmatch(r"skladem(?: (?:> )?[1-9][0-9]* ks)?", label):
+        return "in_stock"
+    if re.fullmatch(r"skladem(?: (?:> )?[1-9][0-9]* ks)? u dodavatele", label):
+        return "backorder"
+    return {
+        "momentálně nedostupné": "out_of_stock", "není skladem": "out_of_stock",
+        "vyprodáno": "out_of_stock", "na objednávku": "backorder",
+        "předobjednávka": "preorder", "prodej skončil": "discontinued",
+    }.get(label, "unknown")
+
+
+def validate_stock(result):
+    if (not isinstance(result, dict) or set(result) != {"availability", "http_status", "retry_after"}
+            or not isinstance(result["availability"], str) or result["availability"] not in STOCK_STATES
+            or (result["availability"] != "unknown" and result["http_status"] != 200)
+            or (result["http_status"] is not None
+                and (type(result["http_status"]) is not int or not 100 <= result["http_status"] <= 599))
+            or type(result["retry_after"]) is not int or not 0 <= result["retry_after"] <= 31536000):
+        raise ValueError("alza_stock_result")
 
 
 def read_series(payload, item_id, now):

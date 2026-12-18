@@ -10,6 +10,7 @@ import signal
 import sys
 from uuid import uuid4
 
+from scripts import wishlist_alza_history as alza_history
 from scripts.wishlist_collection import FABINI_ADAPTER, JOB_KEYS, ROBOROCK_ADAPTER, VILGAIN_ADAPTER, validate_result
 from scripts.wishlist_fetch import failure
 from scripts.wishlist_media import FABINI, IMAGE_FRAME_LIMIT, ROBOROCK
@@ -32,11 +33,11 @@ class CollectionServer(PeerServer):
 
 def validate_endpoint(config):
     if (not isinstance(config, dict) or not {"socket", "service_uid"} <= set(config)
-            or set(config) - {"socket", "service_uid", "browser", "vilgain_browser", "roborock_browser", "fabini_browser"}
+            or set(config) - {"socket", "service_uid", "browser", "vilgain_browser", "roborock_browser", "fabini_browser", "alza_stock_browser"}
             or type(config["service_uid"]) is not int or not 1 <= config["service_uid"] < 2**31):
         raise ValueError("collector_endpoint")
     socket_path(config["socket"])
-    for key in ("browser", "vilgain_browser", "roborock_browser", "fabini_browser"):
+    for key in ("browser", "vilgain_browser", "roborock_browser", "fabini_browser", "alza_stock_browser"):
         if key not in config:
             continue
         browser = config[key]
@@ -114,6 +115,20 @@ async def fetch_process(payload, *, timeout, mode=None, output_limit=MAX_FRAME):
             await process.communicate()
 
 
+async def with_alza_stock(endpoint, url, result):
+    if endpoint is None or result["status"] != "ok":
+        return result
+    try:
+        stock = await request(endpoint, {"protocol_version": 1, "operation": alza_history.STOCK_OPERATION,
+                                         "url": url}, timeout=14)
+        alza_history.validate_stock(stock)
+    except (OSError, EOFError, ValueError, TimeoutError):
+        return result
+    if stock["availability"] == "unknown":
+        return result
+    return result | {"offer": result["offer"] | {"availability": stock["availability"]}}
+
+
 async def collect(endpoint, *, maximum=20, fetcher=run_fetch):
     completed = 0
     for _ in range(maximum):
@@ -137,6 +152,8 @@ async def collect(endpoint, *, maximum=20, fetcher=run_fetch):
                 result = failure("network_failed")
         else:
             result = await fetcher(admission)
+            if adapter == alza_history.ADAPTER:
+                result = await with_alza_stock(endpoint.get("alza_stock_browser"), admission["url"], result)
             if ("vilgain_browser" in endpoint and admission["job"]["adapter"] == VILGAIN_ADAPTER
                     and vilgain_needs_browser(result)):
                 try:
