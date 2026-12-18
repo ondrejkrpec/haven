@@ -175,8 +175,8 @@ class Application:
         try:
             timeout = 16 if category else 10
             url = request["arguments"].get("url")
-            if not category and isinstance(url, str) and urlsplit(url).hostname == "vilgain.cz":
-                timeout = 37
+            if not category and isinstance(url, str):
+                timeout = {"vilgain.cz": 37, "www.alza.cz": 25}.get(urlsplit(url).hostname, timeout)
             result = self.preview_transport(endpoint, request, timeout=timeout)
             data = result.get("data")
             if not category and isinstance(data, dict) and (barcode := data.pop("gtin", None)):

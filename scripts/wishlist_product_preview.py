@@ -12,7 +12,7 @@ import time
 from scripts import wishlist_alza_history as alza_history
 from scripts.wishlist_collection import ADAPTERS, VILGAIN_ADAPTER, validate_result
 from scripts.wishlist_collector import fetch_process, request as socket_request
-from scripts.wishlist_collector import run_fetch_process, run_image_process, vilgain_needs_browser
+from scripts.wishlist_collector import run_fetch_process, run_image_process, vilgain_needs_browser, with_alza_stock
 from scripts.wishlist_discovery import CATALOGS, KULINA, MAX_RESULTS, product_link
 from scripts.wishlist_domain import source_host
 from scripts.wishlist_extract import gtin_key
@@ -25,11 +25,12 @@ from scripts.wishlist_socket import PeerServer
 class PreviewServer(PeerServer):
     def __init__(self, path, *, ingress_uid, fetcher=run_fetch_process, clock=time.monotonic, category_endpoint=None,
                  image_fetcher=run_image_process, alza_history_enabled=False, catalog_fetcher=fetch_process,
-                 vilgain_browser=None, roborock_browser=None, fabini_browser=None):
+                 vilgain_browser=None, roborock_browser=None, fabini_browser=None, alza_stock_browser=None):
         super().__init__(path, ingress_uid=ingress_uid, deadline=25, max_connections=4, response_limit=IMAGE_FRAME_LIMIT)
         if vilgain_browser is not None:
             self.deadline = 36
         self.vilgain_browser = vilgain_browser
+        self.alza_stock_browser = alza_stock_browser
         browsers = {ROBOROCK: roborock_browser, FABINI: fabini_browser}
         self.shopify_browsers = {shop: endpoint for shop, endpoint in browsers.items() if endpoint is not None}
         # Discovery visits shops concurrently but the isolated worker accepts one request at a time.
@@ -104,6 +105,8 @@ class PreviewServer(PeerServer):
                     outcome = candidate
                 except (OSError, EOFError, ValueError, TimeoutError):
                     pass
+            if adapter == alza_history.ADAPTER:
+                outcome = await with_alza_stock(self.alza_stock_browser, url, outcome)
             delay = self.defer_host(host, outcome)
         finally:
             self.active_hosts.remove(host)
@@ -352,7 +355,7 @@ class PreviewServer(PeerServer):
 
 
 async def serve(path, ingress_uid, language_uid, *, alza_history_enabled=False, vilgain_browser_uid=None,
-                roborock_browser_uid=None, fabini_browser_uid=None):
+                roborock_browser_uid=None, fabini_browser_uid=None, alza_stock_browser_uid=None):
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -366,7 +369,8 @@ async def serve(path, ingress_uid, language_uid, *, alza_history_enabled=False, 
     server = PreviewServer(path, ingress_uid=ingress_uid, category_endpoint=category_endpoint,
                            alza_history_enabled=alza_history_enabled, vilgain_browser=browser_endpoint(vilgain_browser_uid),
                            roborock_browser=browser_endpoint(roborock_browser_uid),
-                           fabini_browser=browser_endpoint(fabini_browser_uid))
+                           fabini_browser=browser_endpoint(fabini_browser_uid),
+                           alza_stock_browser=browser_endpoint(alza_stock_browser_uid))
     await server.start()
     try:
         await stopped.wait()
@@ -383,10 +387,11 @@ def main():
     parser.add_argument("--vilgain-browser-uid", type=int)
     parser.add_argument("--roborock-browser-uid", type=int)
     parser.add_argument("--fabini-browser-uid", type=int)
+    parser.add_argument("--alza-stock-browser-uid", type=int)
     args = parser.parse_args()
     asyncio.run(serve(args.socket, args.client_uid, args.language_uid, alza_history_enabled=args.alza_history,
                       vilgain_browser_uid=args.vilgain_browser_uid, roborock_browser_uid=args.roborock_browser_uid,
-                      fabini_browser_uid=args.fabini_browser_uid))
+                      fabini_browser_uid=args.fabini_browser_uid, alza_stock_browser_uid=args.alza_stock_browser_uid))
 
 
 if __name__ == "__main__":

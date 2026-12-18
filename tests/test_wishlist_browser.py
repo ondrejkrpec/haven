@@ -10,7 +10,7 @@ import socket
 import sys
 import tempfile
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from scripts.wishlist_alza import public_offer
 from scripts.wishlist_browser import BrowserServer, validate_admission, validate_browser_result
@@ -89,6 +89,15 @@ class ContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_admission(invalid)
 
+    def test_alza_stock_accepts_only_exact_catalog_links(self):
+        message = {"protocol_version": 1, "operation": "browser.alza_stock", "url": URL}
+        validate_admission(message)
+        validate_admission(message | {"url": "https://www.alza.cz/synthetic?dq=100000000"})
+        for url in (URL + "?selected=used", "https://www.alza.cz/search.htm", URL.replace("www.", "m.")):
+            with self.assertRaises(ValueError):
+                validate_admission(message | {"url": url})
+
+
     def test_connect_authority_is_not_a_general_proxy(self):
         valid = b"CONNECT www.alza.cz:443 HTTP/1.1\r\nHost: www.alza.cz:443\r\n\r\n"
         self.assertEqual(authority(valid), "www.alza.cz")
@@ -131,6 +140,33 @@ class ContractTests(unittest.TestCase):
         validate_browser_result({"http_status": 200, "retry_after": 0, "urls": [url]}, catalog)
         with self.assertRaises(ValueError):
             validate_browser_result({"http_status": 200, "retry_after": 0, "urls": ["https://other.invalid"]}, catalog)
+
+
+class AlzaStockTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stock_comes_from_visible_label_for_the_same_variant(self):
+        url = "https://www.alza.cz/synthetic?dq=100000000"
+        response = Mock(status=200, headers={})
+        for labels, expected in (
+                (["Skladem > 5\xa0ks"], "in_stock"),
+                (["Momentálně nedostupné"], "out_of_stock"),
+                (["Skladem 5 ks u dodavatele"], "backorder"),
+                (["Na objednávku"], "backorder"),
+                (["Skladem 5 ks", "Momentálně nedostupné"], "unknown")):
+            with self.subTest(labels=labels):
+                label = Mock(wait_for=AsyncMock(), all_inner_texts=AsyncMock(return_value=labels))
+                page = Mock(url=url, goto=AsyncMock(return_value=response), locator=Mock(return_value=label))
+                result = await browser_module.read_alza_stock(page, url)
+                self.assertEqual(result["availability"], expected)
+                label.wait_for.assert_awaited_once()
+        page.url = url.replace("100000000", "100000001")
+        page.locator.reset_mock()
+        self.assertEqual((await browser_module.read_alza_stock(page, url))["availability"], "unknown")
+        page.locator.assert_not_called()
+
+    async def test_stock_http_error_preserves_retry_after(self):
+        page = Mock(goto=AsyncMock(return_value=Mock(status=429, headers={"retry-after": "120"})))
+        self.assertEqual(await browser_module.read_alza_stock(page, URL),
+                         {"http_status": 429, "retry_after": 120, "availability": "unknown"})
 
 
 class RoborockBrowserTests(unittest.IsolatedAsyncioTestCase):

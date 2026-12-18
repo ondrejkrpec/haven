@@ -152,7 +152,8 @@
           ansible.builtin.include_tasks: tasks/wishlist-product-browser.yml
           when: (haven_wishlist_vilgain_browser_enabled | default(false) | bool) or
                 (haven_wishlist_fabini_browser_enabled | default(false) | bool) or
-                (haven_wishlist_roborock_browser_enabled | default(false) | bool)
+                (haven_wishlist_roborock_browser_enabled | default(false) | bool) or
+                (haven_wishlist_alza_stock_browser_enabled | default(false) | bool)
 
         - name: Create root-owned HTTP code and asset directories
           ansible.builtin.file:
