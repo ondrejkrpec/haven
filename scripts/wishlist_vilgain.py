@@ -55,7 +55,7 @@ def has_class(node, name):
 
 def visible_price(node):
     tips = [child for child in node.children
-            if isinstance(child, Node) and child.tag == "button" and has_class(child, "price-tip")
+            if isinstance(child, Node) and child.tag in {"button", "span"} and has_class(child, "price-tip")
             and "data-price-tooltip" in child.attrs]
     if not tips:
         return node.text()

@@ -339,13 +339,19 @@ class FetchTests(unittest.TestCase):
         pack = product(url=url, price="164")["offers"]
         tip = ('<button class="price-tip" data-price-tooltip title="180 Kč, 41 Kč za kus">164 Kč</button>'
                '<span class="sr-only">Aktuální cena 164 Kč. Původní cena 180 Kč. Cena za kus 41 Kč.</span>')
-        html = vilgain_page(offers=[single, pack], price=tip, selected="/synthetic/4x10001", sku="4x10001")
-        for preview in (False, True):
-            with self.responses((200, {"Content-Type": "text/html"}, html)):
-                offer = fetch.fetch(url, fetch.VILGAIN_ADAPTER, preview=preview)["offer"]
-                self.assertEqual((offer["sku"], offer["price"], offer["availability"]),
-                                 ("4x10001", "164.00", "in_stock"))
-        for markup in (tip.replace(">164 Kč</button>", ">41 Kč</button>"), tip + " jen pro členy",
+        span_tip = ('<span class="price-tip" data-price-tooltip>164&nbsp;Kč</span>'
+                    '<span class="sr-only">Cena balíčku 164 Kč Cena za kus 41 Kč Cena za ks 41 Kč</span>')
+        for price_markup in (tip, span_tip):
+            html = vilgain_page(
+                offers=[single, pack], price=price_markup, selected="/synthetic/4x10001", sku="4x10001",
+            )
+            for preview in (False, True):
+                with self.responses((200, {"Content-Type": "text/html"}, html)):
+                    offer = fetch.fetch(url, fetch.VILGAIN_ADAPTER, preview=preview)["offer"]
+                    self.assertEqual((offer["sku"], offer["price"], offer["availability"]),
+                                     ("4x10001", "164.00", "in_stock"))
+        for markup in (tip.replace(">164 Kč</button>", ">41 Kč</button>"),
+                       span_tip.replace(">164&nbsp;Kč</span>", ">41&nbsp;Kč</span>"), tip + " jen pro členy",
                        tip + '<button class="price-tip" data-price-tooltip>164 Kč</button>'):
             html = vilgain_page(offers=[single, pack], price=markup, selected="/synthetic/4x10001", sku="4x10001")
             with self.responses((200, {"Content-Type": "text/html"}, html)):
