@@ -641,6 +641,8 @@ summary:hover { color: var(--accent-hover); text-decoration: underline; text-und
   font-variant-numeric: tabular-nums;
 }
 .price-change .icon { align-self: start; width: 1.15em; height: 1.15em; margin-block-start: .1em; stroke-width: 2.5; }
+.product-price .price-change.usual { display: inline; }
+.product-price .price-change.usual .icon { display: inline-block; margin: 0; vertical-align: -.2em; }
 .price-change.drop { color: var(--success); }
 .price-change.rise { color: var(--danger); }
 .row-actions {
@@ -820,6 +822,7 @@ dialog::backdrop { background: rgb(27 39 29 / .38); }
 .detail-product { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: .65rem 1.25rem; margin-block-start: 1rem; }
 .detail-product .thumbnail { grid-row: span 2; }
 .detail-quote { min-width: 0; overflow-wrap: anywhere; }
+.shop-claim { color: var(--muted); font-size: var(--caption); margin-block-start: .35rem; }
 .shop-difference { font-size: var(--caption); margin-block-start: .35rem; }
 .thumbnail-large { width: 7rem; }
 .thumbnail-large .icon { width: 1.75rem; height: 1.75rem; }

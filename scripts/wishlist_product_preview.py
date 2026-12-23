@@ -18,7 +18,7 @@ from scripts.wishlist_domain import source_host
 from scripts.wishlist_extract import gtin_key
 from scripts.wishlist_language_contract import PRODUCT_CATEGORIES, discovery_query
 from scripts.wishlist_media import FABINI, ROBOROCK, DATART, FLAMARO, IMAGE_FRAME_LIMIT, image_url
-from scripts.wishlist_money import valid_price
+from scripts.wishlist_money import cents, usual_price, valid_price
 from scripts.wishlist_socket import PeerServer
 
 
@@ -118,6 +118,10 @@ class PreviewServer(PeerServer):
         if offer["price"] is not None and not valid_price(offer["price"], offer.get("currency")):
             return result | {"data": {"status": "unavailable"}}
         data = {"status": "ready", "name": offer["name"], "price": offer["price"], "availability": offer["availability"]}
+        if "original_price" in outcome:
+            data["original_price"] = outcome["original_price"]
+        if history := outcome.get("history"):
+            data |= {"usual_price_cents": usual_price([cents(price) for _, price in history]), "usual_days": len(history)}
         if barcode := gtin_key(outcome.get("gtin")):
             data["gtin"] = barcode
         if "variant_url" in outcome:

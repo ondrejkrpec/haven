@@ -1,4 +1,4 @@
-import {CATEGORIES, money, dayKey, priceStats, priceHistory, offerComparison, offerGroups, comparison, remainingDays, visibleEntries, overviewSignals,
+import {CATEGORIES, money, dayKey, priceStats, priceHistory, offerComparison, offerGroups, buyablePrices, compareUsual, shopClaim, USUAL_DAYS, remainingDays, visibleEntries, overviewSignals,
   RECENT_DAYS, verifiedStock, validURL,
   createEntry, updateEntry, recordPurchase, correctPurchase, voidPurchase,
   removeEntry, restoreEntry, resumeNotifications, inputMoney, parseMoney,
@@ -293,6 +293,19 @@ function priceChange(change, compact = false) {
     <span><span class="price-change-word">${movement} o </span>${money(Math.abs(change.delta))}${compact ? '' : ' · ' + date(change.at)}</span></span>`;
 }
 
+function usualComparison(usual, compact = false) {
+  if (!usual?.notable) return '';
+  const below = usual.percentage > 0;
+  return `<span class="price-change usual ${below ? 'drop' : 'rise'}">${icon(below ? 'priceDown' : 'priceUp')}
+    <span>${Math.round(Math.abs(usual.percentage))} % ${below ? 'pod' : 'nad'} obvyklou${compact ? '<span class="sr-only"> cenou</span>' : ` cenou ${money(usual.cents)}`}</span></span>`;
+}
+
+function claimedDiscount(claim, usual) {
+  if (!claim) return '';
+  return `<p class="shop-claim">Obchod uvádí slevu ${Math.round(claim.percentage)} % z ${money(claim.original)}.${
+    usual?.known && !usual.notable ? ` Obvyklá cena je ${money(usual.cents)}.` : ''}</p>`;
+}
+
 function availability(entry, change, compact = false) {
   const text = change && entry.availability === 'in_stock' && change.previous === 'out_of_stock'
     ? 'Znovu skladem' : stock(entry.availability);
@@ -302,12 +315,14 @@ function availability(entry, change, compact = false) {
 }
 
 function row(entry, measured) {
-  const {source, current, price, priceAt, change, stockChange} = measured;
+  const {source, current, price, priceAt, change, stockChange, usual, claim} = measured;
   const id = escape(entry.id), name = escape(entry.name), days = remainingDays(entry);
   const shop = shopName(source.url);
   const type = entry.removedAt ? 'restore' : entry.state === 'active' ? 'purchase' : null;
   const actionLabel = type === 'restore' ? 'Obnovit' : 'Zapsat nákup';
   const knownOnly = price != null && current == null;
+  // Explain the movement filter, and cover items whose usual price is not known yet.
+  const movement = ['drop', 'rise'].includes(eventFilter) || !usual?.known ? priceChange(change, true) : '';
   const status = knownOnly ? `Poslední známá <time datetime="${escape(priceAt)}">${date(priceAt)}</time>` :
     source.collection === 'pending' ? 'Čeká na kontrolu' :
     source.collection === 'unsupported' ? 'Obchod bez sledování' : price == null ? 'Cena není k dispozici' : '';
@@ -322,7 +337,8 @@ function row(entry, measured) {
     </div>
     <div class="product-price">
       ${price == null ? '' : `<strong class="price${knownOnly ? ' is-stale' : ''}">${money(price)}</strong>`}
-      ${status ? `<span class="subtext">${status}</span>` : priceChange(change, true)}
+      ${status ? `<span class="subtext">${status}</span>` : movement || usualComparison(usual, true) ||
+        (claim ? `<span class="subtext">Obchod: sleva z ${money(claim.original)}</span>` : '')}
     </div>
     <div class="row-actions">
       ${type ? `<button type="button" class="row-action icon-button" data-action="${type}" data-id="${id}"
@@ -655,23 +671,28 @@ function renderPriceHistory(entry, now, period) {
     '<button type="button" class="button secondary" id="retry-history" data-action="retry-history" data-id="' + escape(entry.id) +
     '">Načíst znovu</button>';
   if (live && !entry.historyLoaded) return '<p class="chart-empty" role="status">Načítám cenovou historii…</p>';
-  const series = priceHistory(entry.priceHistories?.values() ?? [entry.observations], now, period);
+  const histories = [...entry.priceHistories?.values() ?? [entry.observations]];
+  const series = priceHistory(histories, now, period);
   if (!series.daily.length) return '<p class="chart-empty">V tomto období zatím nemáme ověřenou cenu.</p>';
-  const last = series.daily.at(-1), first = series.daily[0];
+  const available = priceHistory(histories.map(buyablePrices), now, period);
+  const availableMinimum = new Map(available.daily.map(day => [day.date, day.minimum]));
+  const last = series.daily.at(-1), first = series.daily[0], lastAvailable = available.daily.at(-1);
   const averageLabel = entry.offers?.length > 1 ? 'Průměr všech nabídek' : 'Průměrná cena za období';
   return '<div class="price-history-layout"><div class="history-plot">' + chart(series) +
     '<ul class="chart-legend"><li><span class="minimum"></span> Denní minimum</li>' +
     '<li><span class="average"></span> Denní průměr</li></ul><p class="chart-reading" id="chart-reading" role="status" hidden></p></div>' +
     '<dl class="history-stats">' +
-    '<div><dt>Poslední denní minimum</dt><dd>' + money(last.minimum) + '</dd><dd class="history-stat-date">' + calendarDate(last.date) + '</dd></div>' +
-    '<div><dt>Nejnižší cena za období</dt><dd>' + money(series.minimum) + '</dd></div>' +
+    '<div><dt>Poslední denní minimum</dt><dd>' + money(lastAvailable?.minimum) + '</dd>' +
+    (lastAvailable ? '<dd class="history-stat-date">' + calendarDate(lastAvailable.date) + '</dd>' : '') + '</div>' +
+    '<div><dt>Nejnižší cena za období</dt><dd>' + money(available.minimum) + '</dd></div>' +
     '<div><dt>' + averageLabel + '</dt><dd>' + money(series.average) + '</dd></div></dl></div>' +
     '<p class="chart-caption">Naměřeno od ' + calendarDate(first.date) + ' do ' + calendarDate(last.date) +
     ' · Dní s cenou: ' + series.daily.length + '</p>' +
     '<details id="daily-disclosure"><summary id="daily-summary">Denní ceny v tabulce</summary>' +
     '<table class="daily-table"><caption class="sr-only">Denní minimum a průměr ceny v měřených obchodech</caption>' +
     '<thead><tr><th scope="col">Den</th><th scope="col">Minimum</th><th scope="col">Průměr</th><th scope="col">Obchody</th></tr></thead><tbody>' +
-    series.daily.map(day => '<tr><th scope="row">' + calendarDate(day.date) + '</th><td>' + money(day.minimum) + '</td><td>' +
+    series.daily.map(day => '<tr><th scope="row">' + calendarDate(day.date) + '</th><td>' + money(day.minimum) +
+      (availableMinimum.get(day.date) === day.minimum ? '' : '<span class="subtext"> vyprodáno</span>') + '</td><td>' +
       money(day.average) + '</td><td>' + day.shops + '</td></tr>').join('') + '</tbody></table></details>';
 }
 function trackedOffer(entry, offer) {
@@ -829,7 +850,7 @@ function sliderPrice(position, min, max) {
 function renderPriceWatch(entry, now, quote) {
   if (!live || entry.state !== 'active' || entry.removedAt || entry.priceWatchTarget === undefined) return '';
   const current = quote.current ?? Infinity;
-  const history = priceHistory(entry.priceHistories?.values() ?? [entry.observations], now, 90);
+  const history = priceHistory([...entry.priceHistories?.values() ?? [entry.observations]].map(buyablePrices), now, 90);
   const saved = entry.priceWatchTarget, busy = watchBusy != null;
   const saving = watchBusy === 'price', error = watchErrors.price || '';
   const suggested = Number.isFinite(current) && current > 1 ? Math.max(1, Math.floor(current * .93 / 100) * 100) : null;
@@ -959,7 +980,7 @@ function displayedOffer(entry, now) {
 }
 
 function renderQuote(entry, quote, multiple) {
-  const {source, price, current, priceAt, difference, change, stockChange} = quote;
+  const {source, price, current, priceAt, difference, change, stockChange, usual, claim} = quote;
   const shop = escape(shopName(source.url));
   const historical = current == null && price != null;
   const label = historical ? 'Poslední známá cena' : current == null ? '' :
@@ -977,7 +998,9 @@ function renderQuote(entry, quote, multiple) {
     </div>
     ${difference != null ? `<p class="shop-difference">O ${money(difference)} méně než v původním obchodě
       <a href="${escape(entry.url)}" target="_blank" rel="noopener noreferrer">${escape(shopName(entry.url))}</a></p>` : ''}
+    ${usualComparison(usual)}
     ${priceChange(change)}
+    ${claimedDiscount(claim, usual)}
   </div>`;
 }
 
@@ -1015,8 +1038,11 @@ function renderDetail() {
     const coverage = market.days === 1 ? 'den' : market.days < 5 ? 'dny' : 'dní';
     comparisonText = `<p class="detail-reference">90denní průměr aktuálních nabídek ${money(market.average)} · ${market.shops}
       ${market.shops === 1 ? 'obchod' : market.shops < 5 ? 'obchody' : 'obchodů'} · ${market.days} ${coverage} s cenou</p>`;
-  } else if (!multipleOffers && quote.current != null && stats.percentage != null && Math.abs(stats.percentage) >= 0.05) {
-    comparisonText = `<p class="detail-reference">${escape(comparison(stats))} vůči 90dennímu průměru obchodu</p>`;
+  }
+  if (quote.usual) {
+    const {cents, days:measuredDays, known} = quote.usual;
+    comparisonText = `<p class="detail-reference">${known ? `Obvyklá cena za 90 dní ${money(cents)}` :
+      `Obvyklou cenu určíme po ${USUAL_DAYS} dnech s cenou`} · ${escape(shopName(quote.source.url))} · Dní s cenou: ${measuredDays}</p>${comparisonText}`;
   }
   const watch = renderPriceWatch(entry, now, quote);
   renderMarkup($('#detail-content'), `<div class="detail-nav">${back}${entry.removedAt ? '' : edit}</div>
@@ -1186,11 +1212,15 @@ function showPreview(status, message, product = null, variants = []) {
   $('#preview-size').innerHTML = variants.length ? selectTrigger +
     '<option value="" disabled selected>Vyber velikost</option>' +
     variants.map(({size, url}) => `<option value="${escape(url)}">${escape(size)}</option>`).join('') : '';
+  const price = product?.price == null ? null : Math.round(Number(product.price) * 100);
+  const original = product?.original_price == null ? null : Math.round(Number(product.original_price) * 100);
+  const usual = compareUsual(product?.usual_price_cents, product?.usual_days, price);
   content.hidden = !product;
   content.innerHTML = product ? `${thumbnail()}<div class="preview-identity">
     <strong>${escape(product.name)}</strong>
-    <div class="preview-facts"><span class="preview-price">${product.price == null ? 'Cena nezjištěna' : money(Math.round(Number(product.price) * 100))}</span>
+    <div class="preview-facts"><span class="preview-price">${price == null ? 'Cena nezjištěna' : money(price)}</span>
     <span>${stock(product.availability)}</span><span>${escape(product.shop)}</span></div>
+    ${usualComparison(usual)}${claimedDiscount(shopClaim(original, price), usual)}
     ${product.variant_url ? '<p>Odkaz doplněn o variantu.</p>' : ''}</div>` : '';
   if (product?.photo) content.querySelector('.thumbnail').append(product.photo);
   const skippable = !alternative && (status === 'loading' || status === 'choose_variant');

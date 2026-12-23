@@ -12,7 +12,7 @@ from unittest.mock import patch
 from uuid import uuid4
 from urllib.error import HTTPError
 
-from scripts.wishlist_collection import Collection
+from scripts.wishlist_collection import Collection, validate_result
 from scripts.wishlist_extract import amount
 from scripts.wishlist_fetch import offer_result
 from scripts.wishlist_domain import Wishlist, stamp
@@ -54,7 +54,7 @@ class WebDomainTests(unittest.TestCase):
     def get(self, entry):
         return self.call("get", {"entry_id": entry["entry_id"]})["data"]["entry"]
 
-    def observe(self, price="1000.00", availability="in_stock", *, failed=False, gtin=None):
+    def observe(self, price="1000.00", availability="in_stock", *, failed=False, gtin=None, original=None):
         collection = Collection(self.domain)
         admitted = collection.handle({"protocol_version": 1, "operation": "collection.claim", "claim_id": uuid4().hex})
         self.assertEqual(admitted["code"], "ok", admitted)
@@ -65,6 +65,8 @@ class WebDomainTests(unittest.TestCase):
             result = {"status": "failed", "reason": "network_failed", "http_status": None, "retry_after": 0}
         if gtin:
             result["gtin"] = gtin
+        if original:
+            result["original_price"] = original
         self.assertEqual(collection.handle({"protocol_version": 1, "operation": "collection.complete",
                                             "job": admitted["job"], "result": result})["code"], "ok")
         return admitted["job"]["offer_id"]
@@ -914,6 +916,61 @@ class WebDomainTests(unittest.TestCase):
         self.assertEqual(current["stock_change"], restock)
         history = self.call("history", {"entry_id": entry["entry_id"]})["data"]["history"]
         self.assertEqual([row["cents"] for row in history], [100000, 75000, 75000, 75000])
+
+    def test_sold_out_price_is_kept_but_never_an_achievable_reference(self):
+        entry = self.add()
+        self.observe("100.00")
+        self.now += timedelta(days=1)
+        self.observe("20.00", "out_of_stock")
+        sold_out = self.get(entry)["stats90"]
+        self.assertIsNone(sold_out["current"])
+        self.assertEqual((sold_out["minimum"], sold_out["usual"], sold_out["usual_days"]), (10000, 10000, 1))
+        self.change("set_price_watch", self.get(entry), target_cents=10000)
+        self.now += timedelta(days=1)
+        self.observe("100.00")
+        current = self.get(entry)["stats90"]
+        self.assertEqual((current["minimum"], current["usual"], current["usual_days"]), (10000, 10000, 2))
+        self.assertEqual(current["price_change"]["delta"], 0)
+        # Existing purchase references keep the documented mean of all prices.
+        self.assertEqual((current["average"], current["measured_days"]), (7333, 3))
+        self.assertEqual(self.call("notifications", {})["data"]["alerts"][0]["previous_price_cents"], 10000)
+        history = self.call("history", {"entry_id": entry["entry_id"]})["data"]["history"]
+        self.assertEqual([(row["cents"], row.get("unavailable", False)) for row in history],
+                         [(10000, False), (2000, True), (10000, False)])
+
+    def test_stated_original_price_lasts_only_while_the_shop_states_it(self):
+        entry = self.add()
+        self.observe("202.00", original="269.00")
+        claimed = self.get(entry)
+        self.assertEqual(claimed["offers"][0]["original_price_cents"], 26900)
+        self.assertEqual(claimed["overview_offer"]["original_price_cents"], 26900)
+        self.now += timedelta(days=1)
+        self.observe(failed=True)
+        self.assertIsNone(self.get(entry)["offers"][0]["original_price_cents"])
+        self.now += timedelta(days=1)
+        self.observe("202.00")
+        self.assertIsNone(self.get(entry)["overview_offer"]["original_price_cents"])
+        for original in ("202.00", "100.00", "269", 269, None):
+            result = {"status": "ok", "reason": "structured_offer_candidate", "http_status": 200, "retry_after": 0,
+                      "original_price": original, "offer": {
+                          "name": "Synthetic", "sku": "1", "price": "202.00", "currency": "CZK",
+                          "availability": "in_stock", "conditions_verification": "not_verified"}}
+            with self.assertRaisesRegex(ValueError, "collection_original_price"):
+                validate_result(result)
+
+    def test_usual_price_is_a_daily_median_for_each_displayed_offer(self):
+        entry = self.add()
+        for price in ("200.00", "200.00", "150.01", "150.00"):
+            self.observe(price)
+            self.now += timedelta(days=1)
+        stats = self.get(entry)["stats90"]
+        self.assertEqual((stats["usual"], stats["usual_days"]), (17501, 4))
+        self.assertTrue(self.change("add_offer", self.get(entry), url="https://www.ifantazie.cz/synthetic/",
+                                    same_variant=True)["committed"])
+        self.observe("100.00")
+        offer = self.get(entry)["overview_offer"]
+        self.assertFalse(offer["primary"])
+        self.assertEqual((offer["usual_price_cents"], offer["usual_days"]), (10000, 1))
 
     def test_new_telegram_links_default_to_once_without_purpose_question(self):
         event = {"bot_id": BOT, "user_id": OWNER, "chat_id": OWNER, "chat_type": "private", "is_bot": False,

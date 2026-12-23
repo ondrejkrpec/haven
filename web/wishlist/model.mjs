@@ -70,13 +70,6 @@ export function priceStats(entry, at = new Date().toISOString(), days = 90) {
     percentage: saving != null && average > 0 ? saving / average * 100 : null,
     ...(days === 90 && entry.stats90 ? entry.stats90 : {})};
 }
-export function comparison(stats) {
-  if (stats.percentage == null) return 'Bez srovnání';
-  const percent = Math.abs(stats.percentage);
-  if (percent < 0.05) return 'Na průměru';
-  const value = new Intl.NumberFormat('cs-CZ', {maximumFractionDigits: 1}).format(percent);
-  return `O ${value} % ${stats.percentage > 0 ? 'levnější' : 'dražší'}`;
-}
 export function priceHistory(histories, at, days) {
   const end = dayKey(at), start = dayShift(end, 1 - days);
   const combined = new Map();
@@ -152,16 +145,46 @@ export function entryMatches(entry, filters, source = entry) {
   if (filters.stock && stock !== filters.stock) return false;
   return entry.name.toLocaleLowerCase('cs').includes(filters.search.trim().toLocaleLowerCase('cs'));
 }
+/** The shop's own statement, kept apart from the measured comparison. */
+export function shopClaim(original, current) {
+  return original != null && current != null && original > current
+    ? {original, percentage:(original - current) / original * 100} : null;
+}
 export const RECENT_DAYS = 7;
+export const USUAL_DAYS = 14;
+const USUAL_DIFFERENCE = 5;
+
+/** Leave out prices published while the shop verifiably had nothing to sell. */
+export const buyablePrices = history => history.filter(price => !price.unavailable);
+
+function usualPrice(entry, current, now) {
+  let cents = entry.stats90?.usual ?? null, days = entry.stats90?.usual_days ?? 0;
+  if (!entry.stats90) {
+    const daily = priceStats({...entry, observations:buyablePrices(entry.observations)}, now).daily
+      .map(day => day.cents).sort((a, b) => a - b);
+    days = daily.length;
+    const middle = Math.floor(days / 2);
+    cents = days ? Math.round(days % 2 ? daily[middle] : (daily[middle - 1] + daily[middle]) / 2) : null;
+  }
+  return compareUsual(cents, days, current);
+}
+
+export function compareUsual(cents, days, current) {
+  if (cents == null) return null;
+  const known = days >= USUAL_DAYS && cents > 0;
+  const percentage = known && current != null ? (cents - current) / cents * 100 : null;
+  return {cents, days, known, percentage, notable:percentage != null && Math.abs(percentage) >= USUAL_DIFFERENCE};
+}
 
 export function signals(entry, now = new Date().toISOString()) {
   const current = currentPrice(entry, entry.observations.at(-1));
   let observed = entry.stats90?.price_change ?? null;
   if (!entry.stats90 && entry.observations.length > 1) {
     // The standalone preview owns its entire price history.
-    let previous = entry.observations[0];
-    observed = {at:previous.at, delta:0};
-    for (const observation of entry.observations.slice(1)) {
+    const [first, ...later] = buyablePrices(entry.observations);
+    let previous = first;
+    observed = first ? {at:first.at, delta:0} : null;
+    for (const observation of later) {
       if (observation.cents !== previous.cents) {
         observed = {at:observation.at, delta:observation.cents - previous.cents};
       }
@@ -176,7 +199,7 @@ export function signals(entry, now = new Date().toISOString()) {
     ...observed, recent:observed.delta !== 0 && recent(observed.at),
   } : null;
   const stockChange = verifiedStock(entry) && recent(entry.stockChange?.at) ? entry.stockChange : null;
-  return {current, change, stockChange};
+  return {current, change, stockChange, usual:usualPrice(entry, current, now)};
 }
 
 export function overviewSignals(entry, now) {
@@ -185,7 +208,9 @@ export function overviewSignals(entry, now) {
     state:entry.state, removedAt:entry.removedAt,
     url:offer.url ?? entry.url, availability:offer.availability, collection:offer.status, checkedAt:offer.checked_at,
     observations:[], stats90:{current:offer.current_price_cents,
-      price_change:offer.primary ? entry.stats90?.price_change : offer.price_change},
+      price_change:offer.primary ? entry.stats90?.price_change : offer.price_change,
+      usual:offer.primary ? entry.stats90?.usual : offer.usual_price_cents,
+      usual_days:offer.primary ? entry.stats90?.usual_days : offer.usual_days},
     stockChange:offer.primary ? entry.stockChange : offer.stock_change,
   } : entry;
   const result = signals(source, now);
@@ -195,7 +220,8 @@ export function overviewSignals(entry, now) {
   const original = entry.stats90?.current;
   const difference = offer && !offer.primary && result.current != null && original > result.current
     ? original - result.current : null;
-  return {...result, source, difference, price:result.current ?? (offer ? offer.last_price_cents : last?.cents),
+  return {...result, source, difference, claim:shopClaim(offer?.original_price_cents, result.current),
+    price:result.current ?? (offer ? offer.last_price_cents : last?.cents),
     priceAt:offer ? offer.last_price_at : last?.at};
 }
 

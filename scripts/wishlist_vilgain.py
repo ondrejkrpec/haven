@@ -67,16 +67,25 @@ def visible_price(node):
     return tip.text()
 
 
+def czk(text):
+    price = re.fullmatch(r"([0-9]{1,9}|[0-9]{1,3}(?: [0-9]{3})+)(?:,([0-9]{1,2}))? Kč", " ".join(text.split()))
+    require(price is not None)
+    whole, fraction = price.groups()
+    return amount(whole.replace(" ", "") + ("." + fraction if fraction else ""))
+
+
 def display_prices(scope):
-    prices = []
-    for node in descendants(scope):
-        if has_class(node, "c-variant-picker-item__price--main"):
-            price = re.fullmatch(r"([0-9]{1,9}|[0-9]{1,3}(?: [0-9]{3})+)(?:,([0-9]{1,2}))? Kč",
-                                 " ".join(visible_price(node).split()))
-            require(price is not None)
-            whole, fraction = price.groups()
-            prices.append(amount(whole.replace(" ", "") + ("." + fraction if fraction else "")))
-    return prices
+    return [czk(visible_price(node)) for node in descendants(scope)
+            if has_class(node, "c-variant-picker-item__price--main")]
+
+
+def stated_original(scope):
+    """Read the crossed-out price of the selected variant without endangering its current price."""
+    nodes = [node for node in descendants(scope) if has_class(node, "c-variant-picker-item__price--base")]
+    try:
+        return czk(unique(nodes).text())
+    except ExtractionError:
+        return None
 
 
 def picker_selection(picker):
@@ -164,7 +173,7 @@ def public_offer(html, url):
         require(bool(watch) == (offer["availability"] == "out_of_stock"))
         require(bool(watch) or offer["availability"] in {"in_stock", "limited", "preorder", "backorder"})
 
-    result = {"status": "extracted", "evidence": ["jsonld"], "offer": offer}
+    result = {"status": "extracted", "evidence": ["jsonld"], "offer": offer, "original_price": stated_original(scope)}
     if requested_sku is None:
         result["variant_url"] = variant_url
     elif "x" not in sku and (picture := variant_image(document, name)):
