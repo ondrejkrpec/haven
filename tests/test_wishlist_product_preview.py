@@ -49,6 +49,56 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
             else:
                 fetch_browser.assert_not_awaited()
 
+    async def test_an_unlisted_shop_is_recognized_by_one_shopify_answer_or_reported_as_unsupported(self):
+        url = "https://shop.example.com/products/synthetic"
+        ready = {"status": "ok", "reason": "structured_offer_candidate", "http_status": 200, "retry_after": 0,
+                 "offer": {"name": "Synthetic", "sku": "1", "price": "12.00", "currency": "CZK",
+                           "availability": "in_stock", "conditions_verification": "not_verified"},
+                 "variant_url": url + "?variant=1001"}
+        throttled = {"status": "blocked", "http_status": 429, "retry_after": 0}
+        now = [100]
+        for refusal in ({"status": "failed", "http_status": 404, "retry_after": 0},
+                        {"status": "failed", "http_status": 200, "retry_after": 0},
+                        {"status": "failed", "http_status": None, "retry_after": 0}, throttled):
+            fetcher = AsyncMock(return_value=refusal)
+            server = PreviewServer("/tmp/not-used.sock", ingress_uid=1000, fetcher=fetcher, clock=lambda: now[0])
+            for _ in range(2):
+                self.assertEqual((await server.respond(request(url)))["data"], {"status": "unsupported"})
+                now[0] += 3
+            fetcher.assert_awaited_with({"url": url, "adapter": "shopify-storefront-v1"}, timeout=8, preview=True)
+            self.assertEqual(fetcher.await_count, 1 if refusal is throttled else 2)
+        fetcher = AsyncMock(side_effect=[ready, throttled])
+        server = PreviewServer("/tmp/not-used.sock", ingress_uid=1000, fetcher=fetcher, clock=lambda: now[0])
+        data = (await server.respond(request(url)))["data"]
+        self.assertEqual((data["status"], data["variant_url"]), ("ready", ready["variant_url"]))
+        saved = server.preview_result({"token": data["result_token"], "url": data["variant_url"]})
+        self.assertEqual(saved["adapter"], "shopify-storefront-v1")
+        # A recognized shop keeps the usual messages.
+        for _ in range(2):
+            now[0] += 3
+            self.assertEqual((await server.respond(request(url)))["data"]["status"], "retry_later")
+        fetcher = AsyncMock()
+        server = PreviewServer("/tmp/not-used.sock", ingress_uid=1000, fetcher=fetcher)
+        for other in ("https://shop.example.com/synthetic", "https://momenti.cz/products/synthetic",
+                      "https://www.alza.cz/products/synthetic", url + "?checkout=true"):
+            self.assertEqual((await server.respond(request(other)))["data"]["status"], "unsupported")
+        fetcher.assert_not_awaited()
+
+    async def test_the_other_name_of_a_supported_shop_keeps_one_shop(self):
+        for name, host in (("fabini.cz", "www.fabini.cz"), ("www.roborock.cz", "roborock.cz")):
+            for suffix in ("", "?variant=1001"):
+                outcome = {"status": "ok", "http_status": 200, "retry_after": 0, "offer": {
+                    "name": "Synthetic", "price": "12.00", "currency": "CZK", "availability": "in_stock"}}
+                exact = f"https://{host}/products/synthetic?variant=1001"
+                if not suffix:
+                    outcome["variant_url"] = exact
+                fetcher = AsyncMock(return_value=outcome)
+                server = PreviewServer("/tmp/not-used.sock", ingress_uid=1000, fetcher=fetcher)
+                data = (await server.respond(request(f"https://{name}/products/synthetic{suffix}")))["data"]
+                self.assertEqual((data["status"], data["variant_url"]), ("ready", exact))
+                fetcher.assert_awaited_once_with({"url": f"https://{host}/products/synthetic{suffix}",
+                                                  "adapter": "shopify-storefront-v1"}, timeout=8, preview=True, identify=True)
+
     def test_public_catalog_links_allow_only_reviewed_product_urls(self):
         html = b'<a href="/non-product/">Link</a><a class="name" data-micro="url" href="/synthetic/">Product</a>'
         self.assertEqual(links("www.ifantazie.cz", html), ["https://www.ifantazie.cz/synthetic/"])

@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from scripts import wishlist_alza_history as alza_history, wishlist_price_watch as price_watch
 from scripts import wishlist_offer_search as offer_search
-from scripts.wishlist_collection import ADAPTERS
+from scripts.wishlist_collection import SHOPIFY_ADAPTER, shop_adapter
 from scripts.wishlist_contract import CATEGORIES, COMMAND_VALIDATOR
 from scripts.wishlist_domain import UNAVAILABLE_STOCK, canonical, digest, instant, source_host, stamp
 from scripts.wishlist_money import cents, rounded, usual_price
@@ -474,7 +474,8 @@ class WebApplication:
                     return json.loads(previous["response"]) if previous["fingerprint"] == fingerprint else self.domain.response(request_id, "conflict")
                 if priced and initial is None:
                     return self.domain.response(request_id, "price_required")
-                result = self.change(db, request_id, operation, args)
+                adapter = initial.get("adapter") if priced and isinstance(initial, dict) else None
+                result = self.change(db, request_id, operation, args, adapter=adapter)
                 if priced and result["committed"]:
                     self.save_preview(db, result, initial)
                 if result["committed"]:
@@ -547,7 +548,7 @@ class WebApplication:
     def offer_search_source(self, db, request_id, entry):
         return self.domain.response(request_id, "ok", data=offer_search.source(db, self.domain.owner_id, entry))
 
-    def change(self, db, request_id, operation, args):
+    def change(self, db, request_id, operation, args, *, adapter=None):
         mapping = {"add": "add", "update": "update", "purchase": "record_purchase", "remove": "remove", "restore": "restore", "unmute": "resume"}
         if operation in mapping:
             command = {"operation": "wishlist." + mapping[operation], "arguments": args}
@@ -600,7 +601,7 @@ class WebApplication:
             if operation == "refresh":
                 return self.refresh(db, request_id, entry)
             if operation in ("add_offer", "remove_offer"):
-                return self.change_offer(db, request_id, operation, args, entry)
+                return self.change_offer(db, request_id, operation, args, entry, adapter=adapter)
             result = self.purchase_change(db, request_id, operation, args, entry)
         if result.get("data", {}).get("entry"):
             result["data"]["entry"] = self.project(db, result["data"]["entry"])
@@ -614,7 +615,7 @@ class WebApplication:
         if "entry" in result["data"]:
             result["data"]["entry"] = self.project(db, self.domain._entry(db, result["entry_id"]))
 
-    def change_offer(self, db, request_id, operation, args, entry):
+    def change_offer(self, db, request_id, operation, args, entry, *, adapter=None):
         if not self.domain.store.multiple_offers or entry["state"] != "active":
             return self.domain.response(request_id, "conflict")
         now = stamp(self.domain.clock())
@@ -624,7 +625,7 @@ class WebApplication:
             if args.get("same_variant") is not True or not isinstance(url, str) or not 1 <= len(url) <= 4096:
                 raise ValueError("offer_url")
             host = source_host(url)
-            if host not in ADAPTERS:
+            if shop_adapter(db, host) is None and adapter != SHOPIFY_ADAPTER:
                 return self.domain.response(request_id, "offer_unsupported")
             active = db.execute("""SELECT shop_host FROM offers WHERE entry_id=? AND owner_id=?
                 AND disabled_at IS NULL""", scope).fetchall()

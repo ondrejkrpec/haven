@@ -9,7 +9,7 @@ import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from scripts.wishlist_money import observed_price, valid_original
-from scripts.wishlist_media import DATART, FLAMARO, POTTEN, SHOPIFY, image_url, product_image
+from scripts.wishlist_media import DATART, FLAMARO, POTTEN, image_url, may_be_shopify, product_image
 
 MAX_BYTES = 4 * 1024 * 1024
 VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
@@ -49,7 +49,7 @@ def identity(url):
                          if not k.lower().startswith("utm_")
                          and not (parsed.hostname == POTTEN and k == "recommId")))
     host, path = parsed.hostname.lower(), parsed.path.rstrip("/") or "/"
-    if host in SHOPIFY and (product := SHOPIFY_PRODUCT_PATH.fullmatch(path)):
+    if may_be_shopify(host) and (product := SHOPIFY_PRODUCT_PATH.fullmatch(path)):
         path = product[1]
     return host, path, query
 

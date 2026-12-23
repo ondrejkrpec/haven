@@ -13,7 +13,7 @@ ROBOROCK = "roborock.cz"
 # Shops read through the shared Shopify adapter. Another shop on the platform is one more entry.
 SHOPIFY = frozenset({FABINI, ROBOROCK})
 
-# Add a CDN only for its corresponding merchant. Unlisted sources use a placeholder.
+# Add a CDN only for its corresponding merchant. Unlisted shops can only use the Shopify CDN.
 IMAGE_HOSTS = {
     "www.alza.cz": {"image.alza.cz"},
     "www.momenti.cz": {"www.momenti.cz", "cdn.myshoptet.com"},
@@ -41,6 +41,11 @@ POTTEN_IMAGE = re.compile(
 DATART_IMAGE = re.compile(r"/foto/(?:500|800)/[0-9]/[0-9]/[0-9]/(product_[0-9]{1,12}\.jpg)")
 
 
+def may_be_shopify(shop):
+    """An unlisted shop may run on Shopify too. Its API answer decides; other supported shops are never tried."""
+    return shop in SHOPIFY or shop not in IMAGE_HOSTS
+
+
 def image_url(shop, value):
     if (not isinstance(value, str) or len(value) > 1024
             or not value.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in value)
@@ -48,7 +53,7 @@ def image_url(shop, value):
         return None
     try:
         parsed = urlsplit(value)
-        if (parsed.scheme != "https" or parsed.hostname not in IMAGE_HOSTS.get(shop, ())
+        if (parsed.scheme != "https" or parsed.hostname not in IMAGE_HOSTS.get(shop, {"cdn.shopify.com"})
                 or parsed.port not in (None, 443) or parsed.username is not None
                 or parsed.password is not None or parsed.fragment
                 or (shop != "vilgain.cz" and not re.search(r"\.(?:jpe?g|png|webp)\Z", parsed.path, re.IGNORECASE))):
@@ -77,7 +82,7 @@ def image_url(shop, value):
             if not re.fullmatch(r"/usr/www\.ifantazie\.cz/user/shop/(?:big|detail|orig)/[\w .~()+-]+",
                                 unquote(parsed.path, errors="strict")):
                 return None
-        if shop in SHOPIFY and not re.fullmatch(
+        if may_be_shopify(shop) and not re.fullmatch(
                 (r"/s/files/1(?:/[0-9]{4}){3}" if parsed.hostname == "cdn.shopify.com" else "/cdn/shop")
                 + r"/(?:files|products)/[\w .,()+~-]+", unquote(parsed.path, errors="strict")):
             return None

@@ -125,7 +125,7 @@ Allow at most three redirects, retaining original hostname and exact normalized 
 |`www.pottenpannen.cz` |`potten-pannen-jsonld-v1` |Exact Czech product URL, merchant SKU and EAN from the selected product detail, with public CZK price and availability from its structured offer.
 |`www.datart.cz` |`datart-jsonld-v1` |Exact Czech product detail and SKU, with the structured new-item offer checked against the public CZK price displayed on that detail.
 |`www.flamaro.cz` |`flamaro-jsonld-v1` |Exact Czech product detail and code, with the structured CZK offer checked against the price and availability in the main order form.
-|Other hosts |Unsupported |Keep the entry and record unsupported without network access.
+|Other hosts |`shopify-storefront-v1` or unsupported |A shop recorded as Shopify uses the shared adapter, see <<shopify>>. Otherwise keep the entry and record unsupported without network access.
 |===
 
 Potten & Pannen variant links can include a SKU suffix after the product slug. The canonical link, structured offer and selected merchant SKU must agree before the collector accepts the offer. Images use the merchant's image host and Czech product image path. For a variant link, the image must come from the selected variant's record and its path must identify the parent SKU.
@@ -169,7 +169,21 @@ All Shopify shops share one adapter in `scripts/wishlist_shopify.py`. It asks th
 
 A refusal, `Retry-After` and the API's own `THROTTLED` answer postpone further requests to that shop. No other client is tried. Shopify applies its strictest limits to unsigned automated clients. https://shopify.dev/docs/api/usage/web-bot-auth[Web Bot Auth] signatures would raise them and could be added to this one request if the limits become a problem.
 
-To add a shop on the platform:
+=== Shops outside the list
+
+A shop on the platform does not need to be listed to be tracked. When the owner pastes a product link from an unknown shop, the preview worker sends the same single API request to that shop. The shop is recognized when it answers with a verified CZK price for the product. Anything else, including a refusal, another currency or a page that is not on Shopify, is reported as an unsupported shop. link:adr/0023-wishlist-shopify-recognition.adoc[ADR 0023] records the boundaries.
+
+* Only a link in the form `/products/<name>`, optionally within a collection, triggers the request. It goes over HTTPS to a public address, under the same DNS and TLS checks as other reads. The shop's page is not downloaded.
+* Saving the previewed offer records the shop in the wishlist database, and daily collection reads it from then on. A preview alone records nothing.
+* A link sent to Nora does not trigger recognition. Once the shop has been recorded, links from it are collected too.
+* Photos load only from `cdn.shopify.com`.
+* These shops do not take part in the search for other offers, and monitoring counts them together as `other`.
+
+`fabini.cz` and `www.roborock.cz` answer as well. The preview changes such a link to the listed host, so each shop is tracked under one name.
+
+=== Listing a shop
+
+Listing adds a shop to the search for other offers by barcode and gives it its own monitoring row:
 
 . Confirm that `https://<shop>/api/<version>/graphql.json` answers a product query with a CZK price that matches the page. Shops with their own front end may not serve the API on their public domain.
 . Add the host to `SHOPIFY` in `scripts/wishlist_media.py`, to `HOSTS` in `scripts/wishlist_observability.py` and to the allowed hosts in `ops/wishlist-observability.yml`.

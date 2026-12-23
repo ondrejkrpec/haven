@@ -20,6 +20,7 @@ RETRY_LIMIT = 3
 DEFAULT_RETRY_DELAY = 15 * 60
 MANUAL_PREFIX = "collection_manual:"
 RETRY_PREFIX = "collection_retry:"
+SHOPIFY_PREFIX = "shopify_shop:"
 LEASE = 120
 SHOPIFY_ADAPTER = "shopify-storefront-v1"
 VILGAIN_ADAPTER = "vilgain-jsonld-v1"
@@ -96,6 +97,15 @@ def pinned_variant(db, offer_id):
     if previous and (previous["shop_host"] != ROBOROCK or previous["adapter"] != "roborock-shopify-v1"):
         sku = previous["sku"]
     return sku, previous["currency"] if previous else None, availability
+
+
+def shop_adapter(db, host):
+    """A shop outside the list has an adapter once the owner has saved an offer its Shopify API verified."""
+    if host in ADAPTERS:
+        return ADAPTERS[host]
+    if db.execute("SELECT 1 FROM metadata WHERE key=?", (SHOPIFY_PREFIX + host,)).fetchone():
+        return SHOPIFY_ADAPTER
+    return None
 
 
 class Collection:
@@ -214,7 +224,7 @@ class Collection:
             return {"protocol_version": 1, "code": "idle"}
         job = {"job_id": uuid4().hex, "attempt_id": uuid4().hex, "offer_id": row["offer_id"],
                "generation": row["collection_generation"], "entry_version": row["entry_version"],
-               "url_sha256": row["url_sha256"], "adapter": self.adapters.get(row["shop_host"], "unsupported")}
+               "url_sha256": row["url_sha256"], "adapter": self.adapters.get(row["shop_host"]) or shop_adapter(db, row["shop_host"]) or "unsupported"}
         expires_at = stamp(now + timedelta(seconds=LEASE))
         db.execute("""INSERT INTO collection_jobs
             (job_id, claim_id, attempt_id, offer_id, generation, entry_version, url_sha256, adapter,
@@ -270,8 +280,10 @@ class Collection:
         validate_result(result)
         if result["status"] != "ok" or not (
                 adapter == alza_history.ADAPTER if host == alza_history.SHOP and "history" in result
-                else adapter is not None and adapter == ADAPTERS.get(host)):
+                else adapter is not None and adapter == ADAPTERS.get(host, SHOPIFY_ADAPTER)):
             raise ValueError("preview_result")
+        if host not in ADAPTERS:
+            db.execute("INSERT OR IGNORE INTO metadata VALUES (?, '1')", (SHOPIFY_PREFIX + host,))
         row = {"job_id": uuid4().hex, "offer_id": offer_id, "adapter": adapter}
         current = stamp(now)
         # The job never runs, so it cannot collide with the collector's single lease.

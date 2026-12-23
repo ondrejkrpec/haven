@@ -6,7 +6,7 @@ import re
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 from scripts.wishlist_extract import Document, HTML_PRODUCT_PATH, POTTEN_PRODUCT_PATH, SHOPIFY_PRODUCT_PATH, identity, visible_nodes
-from scripts.wishlist_media import DATART, FLAMARO, POTTEN, SHOPIFY
+from scripts.wishlist_media import DATART, FLAMARO, POTTEN, SHOPIFY, may_be_shopify
 
 KULINA = "www.kulina.cz"
 SHOPTET = frozenset({"www.momenti.cz", "www.ifantazie.cz"})
@@ -14,7 +14,7 @@ CATALOGS = SHOPTET | SHOPIFY | {DATART, FLAMARO, KULINA, POTTEN}
 CATALOG_QUERY = re.compile(r"[^\W_][\w -]{1,95}", re.UNICODE)
 MAX_RESULTS = 3
 MAX_BYTES = 2 * 1024 * 1024
-TRACKING = frozenset({"_pos", "_psq", "_psid", "_ss"})
+TRACKING = frozenset({"_pos", "_psq", "_psid", "_ss", "srsltid", "gclid", "gbraid", "wbraid", "gad_source", "gad_campaignid", "fbclid"})
 
 
 def product_link(shop, value):
@@ -31,7 +31,7 @@ def product_link(shop, value):
             pattern = POTTEN_PRODUCT_PATH if shop == POTTEN else HTML_PRODUCT_PATH
             return f"https://{shop}{path}" if not query and pattern.fullmatch(path) else None
         path = parsed.path.rstrip("/")
-        if shop in SHOPIFY and (product := SHOPIFY_PRODUCT_PATH.fullmatch(path)):
+        if may_be_shopify(shop) and (product := SHOPIFY_PRODUCT_PATH.fullmatch(path)):
             path = product[1]
         if not re.fullmatch(r"/(?:products/)?[a-z0-9][a-z0-9-]*", path):
             return None
@@ -40,7 +40,7 @@ def product_link(shop, value):
         return None
     if (shop in SHOPTET or shop == KULINA) and not query and re.fullmatch(r"/[a-z0-9][a-z0-9-]*/?", parsed.path):
         return f"https://{shop}{parsed.path.rstrip('/')}/"
-    if shop not in SHOPIFY or not path.startswith("/products/"):
+    if not may_be_shopify(shop) or not path.startswith("/products/"):
         return None
     params = [(key, value) for key, value in query if key not in TRACKING
               and not key.lower().startswith("utm_")]

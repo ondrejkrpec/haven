@@ -104,6 +104,34 @@ class WebDomainTests(unittest.TestCase):
         self.assertEqual((offer["availability"], offer["status"], offer["current_price_cents"]), ("out_of_stock", "ok", None))
         self.assertEqual(self.domain.store.db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
+    def test_a_verified_offer_makes_its_unlisted_shopify_shop_collectable(self):
+        def claim():
+            return Collection(self.domain).handle({"protocol_version": 1, "operation": "collection.claim", "claim_id": uuid4().hex})
+
+        entry = self.add()
+        self.observe("700.00")
+        shopify = self.previewed("600.00") | {"adapter": "shopify-storefront-v1"}
+        args = {"entry_id": entry["entry_id"], "expected_version": entry["version"], "same_variant": True,
+                "url": "https://shop.example.com/products/synthetic?variant=1"}
+        for refused, code in (({}, "offer_unsupported"), ({"initial": self.previewed()}, "offer_unsupported"),
+                              ({"initial": shopify | {"result": self.previewed("0.00")["result"]}}, "invalid_request")):
+            self.assertEqual(self.call("add_offer", args | refused)["code"], code)
+        self.assertEqual(self.domain.store.db.execute("SELECT count(*) FROM metadata WHERE key LIKE 'shopify_shop:%'").fetchone()[0], 0)
+        self.assertEqual(self.call("add_offer", args | {"initial": shopify})["code"], "ok")
+        added = self.call("add", {"url": "https://other.example.com/products/synthetic?variant=1", "initial": shopify})
+        self.assertEqual(added["data"]["entry"]["collection_status"], "ok")
+        self.assertEqual([row[0] for row in self.domain.store.db.execute("SELECT key FROM metadata WHERE key LIKE 'shopify_shop:%' ORDER BY key")],
+                         ["shopify_shop:other.example.com", "shopify_shop:shop.example.com"])
+        self.now += timedelta(days=1, minutes=1)
+        jobs = {}
+        while (job := claim())["code"] == "ok":
+            jobs[job["url"]] = job["job"]["adapter"]
+            self.assertEqual(Collection(self.domain).handle({"protocol_version": 1, "operation": "collection.complete", "job": job["job"],
+                "result": {"status": "failed", "reason": "network_failed", "http_status": None, "retry_after": 0}})["code"], "ok")
+        self.assertEqual(jobs, {"https://www.momenti.cz/synthetic-product/": "momenti-microdata-v1",
+                                args["url"]: "shopify-storefront-v1",
+                                "https://other.example.com/products/synthetic?variant=1": "shopify-storefront-v1"})
+
     def test_alternative_and_alza_history_are_saved_with_the_offer(self):
         entry = self.add()
         self.observe("700.00")
