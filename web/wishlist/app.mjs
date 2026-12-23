@@ -331,7 +331,7 @@ function row(entry, measured) {
   const soldOut = verifiedStock(source) && source.availability === 'out_of_stock';
   // The movement filter selects rows by the last seven days, so its rows show that change.
   const movement = ['drop', 'rise'].includes(eventFilter) ? priceChange(change, true) : '';
-  const status = knownOnly ? `Poslední známá <time datetime="${escape(priceAt)}">${date(priceAt)}</time>` :
+  const status = soldOut ? stock('out_of_stock') : knownOnly ? `Poslední známá <time datetime="${escape(priceAt)}">${date(priceAt)}</time>` :
     source.collection === 'pending' ? 'Čeká na kontrolu' :
     source.collection === 'unsupported' ? 'Obchod bez sledování' : price == null ? 'Cena není k dispozici' : '';
   return `<li class="product-row${entry.id === highlightedId ? ' is-new' : ''}">
@@ -344,9 +344,8 @@ function row(entry, measured) {
       ${days ? `<button type="button" class="text-button mute-button" data-action="unmute" data-id="${id}" aria-label="Obnovit upozornění pro ${name}; pozastavena ještě ${days} dní">Ztlumeno · ${days} d</button>` : ''}
     </div>
     <div class="product-price">
-      ${soldOut ? '<strong class="price is-stale">Vyprodáno</strong>' : `
-      ${price == null ? '' : `<strong class="price${knownOnly ? ' is-stale' : ''}">${money(price)}</strong>`}
-      ${status ? `<span class="subtext">${status}</span>` : movement || usualComparison(usual, true) || saleSignal(claim, usual)}`}
+      ${price == null ? '' : `<strong class="price${knownOnly || soldOut ? ' is-stale' : ''}">${money(price)}</strong>`}
+      ${status ? `<span class="subtext">${status}</span>` : movement || usualComparison(usual, true) || saleSignal(claim, usual)}
     </div>
     <div class="row-actions">
       ${type ? `<button type="button" class="row-action icon-button" data-action="${type}" data-id="${id}"
