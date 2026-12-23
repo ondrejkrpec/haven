@@ -15,12 +15,10 @@ import time
 from urllib.parse import urlsplit
 
 from scripts.wishlist_alza import public_offer
-from scripts.wishlist_collection import ADAPTERS, FABINI_ADAPTER, JOB_KEYS, ROBOROCK_ADAPTER, VILGAIN_ADAPTER, validate_result
-from scripts.wishlist_discovery import MAX_BYTES as MAX_CATALOG_BYTES, MAX_RESULTS, SHOPIFY, links, product_link, shopify_search_path
+from scripts.wishlist_collection import JOB_KEYS, VILGAIN_ADAPTER, validate_result
 from scripts.wishlist_egress import ALZA_HOSTS, VILGAIN_HOSTS, VILGAIN_VERIFICATION_HOST, tunnel
-from scripts.wishlist_extract import MAX_BYTES, extract, identity
+from scripts.wishlist_extract import MAX_BYTES, identity
 from scripts.wishlist_fetch import failure, offer_result, retry_delay
-from scripts.wishlist_media import FABINI, ROBOROCK
 from scripts.wishlist_protocol import MAX_FRAME, close_writer, decode, peer_uid
 from scripts.wishlist_process import clean_managed_group, descendants, kill_snapshot, managed_group, process_start
 from scripts.wishlist_socket import PeerServer, socket_path
@@ -34,11 +32,6 @@ def validate_admission(request):
             or type(request.get("protocol_version")) is not int or request["protocol_version"] != 1):
         raise ValueError("browser_request")
     operation = request.get("operation")
-    if operation == "browser.catalog" and set(request) == {"protocol_version", "operation", "shop", "query"}:
-        shopify_search_path(request["query"])
-        if not isinstance(request["shop"], str) or request["shop"] not in SHOPIFY:
-            raise ValueError("browser_destination")
-        return request["shop"]
     url = request.get("url")
     if not isinstance(url, str) or not 1 <= len(url) <= 4096:
         raise ValueError("browser_request")
@@ -48,15 +41,14 @@ def validate_admission(request):
         alza_history.product(url)
     elif operation == "browser.preview" and set(request) == keys:
         shop = urlsplit(url).hostname
-        if shop != wishlist_vilgain.SHOP and shop not in SHOPIFY:
+        if shop != wishlist_vilgain.SHOP:
             raise ValueError("browser_destination")
     elif operation == "browser.fetch" and set(request) == keys | {"job"}:
         job = request["job"]
         if (not isinstance(job, dict) or set(job) != JOB_KEYS
                 or hashlib.sha256(url.encode()).hexdigest() != job["url_sha256"]):
             raise ValueError("browser_request")
-        shop = {"alza-public-price-v1": "www.alza.cz", VILGAIN_ADAPTER: wishlist_vilgain.SHOP,
-                ROBOROCK_ADAPTER: ROBOROCK, FABINI_ADAPTER: FABINI}.get(job["adapter"])
+        shop = {"alza-public-price-v1": "www.alza.cz", VILGAIN_ADAPTER: wishlist_vilgain.SHOP}.get(job["adapter"])
     else:
         raise ValueError("browser_request")
     parsed = urlsplit(url)
@@ -66,10 +58,6 @@ def validate_admission(request):
         raise ValueError("browser_destination")
     if shop == wishlist_vilgain.SHOP:
         wishlist_vilgain.product_path(url)
-    elif shop in SHOPIFY:
-        canonical = product_link(shop, url)
-        if canonical is None or identity(canonical) != identity(url):
-            raise ValueError("browser_destination")
     else:
         identity(url)
     return shop
@@ -78,8 +66,6 @@ def validate_admission(request):
 def browser_failure(request, reason, *, retry_after=0):
     if request["operation"] == alza_history.STOCK_OPERATION:
         return {"availability": "unknown", "http_status": None, "retry_after": retry_after}
-    if request["operation"] == "browser.catalog":
-        return {"http_status": None, "retry_after": retry_after, "urls": None}
     return failure(reason, retry_after=retry_after)
 
 
@@ -87,28 +73,10 @@ def validate_browser_result(result, request):
     if request["operation"] == alza_history.STOCK_OPERATION:
         alza_history.validate_stock(result)
         return
-    if request["operation"] == "browser.catalog":
-        urls = result.get("urls")
-        if (set(result) != {"http_status", "retry_after", "urls"}
-                or (result["http_status"] is not None and (type(result["http_status"]) is not int
-                                                           or not 100 <= result["http_status"] <= 599))
-                or type(result["retry_after"]) is not int or not 0 <= result["retry_after"] <= 31536000
-                or (urls is not None and (result["http_status"] != 200 or not isinstance(urls, list)
-                                          or len(urls) > MAX_RESULTS
-                                          or any(not product_link(request["shop"], url) for url in urls)))):
-            raise ValueError("browser_catalog")
-        return
     preview = request["operation"] == "browser.preview"
     validate_result({key: value for key, value in result.items() if not (preview and key == "variant_url")},
                     shop=urlsplit(request["url"]).hostname)
     if preview and "variant_url" in result:
-        if urlsplit(request["url"]).hostname in SHOPIFY:
-            host, path, query = identity(request["url"])
-            variant = product_link(host, result["variant_url"])
-            if (result["status"] != "ok" or query or variant is None
-                    or identity(variant)[:2] != (host, path) or not identity(variant)[2]):
-                raise ValueError("browser_variant")
-            return
         base, sku = wishlist_vilgain.product_path(request["url"])
         if (result["status"] != "ok" or sku is not None or wishlist_vilgain.product_path(result["variant_url"])
                 != (base, result["offer"]["sku"])):
@@ -154,15 +122,11 @@ async def render(config, admission):
     shop = validate_admission(admission)
     vilgain = shop == wishlist_vilgain.SHOP
     preview = admission["operation"] == "browser.preview"
-    catalog = admission["operation"] == "browser.catalog"
-    shopify = shop in SHOPIFY
     alza_stock = admission["operation"] == alza_history.STOCK_OPERATION
-    hosts = {shop} if shopify else VILGAIN_HOSTS if vilgain else ALZA_HOSTS
-    url = f"https://{shop}" + shopify_search_path(admission["query"]) if catalog else admission["url"]
+    hosts = VILGAIN_HOSTS if vilgain else ALZA_HOSTS
+    url = admission["url"]
     if alza_stock:
         _, url = alza_history.product(url)
-    if shopify and not catalog:
-        url = product_link(shop, url)
     tasks = set()
 
     def connected(reader, writer):
@@ -177,7 +141,7 @@ async def render(config, admission):
     display_process = None
     display_reader = None
     try:
-        async with asyncio.timeout(12 if shopify or alza_stock else 25 if preview else 60), AsyncExitStack() as stack:
+        async with asyncio.timeout(12 if alza_stock else 25 if preview else 60), AsyncExitStack() as stack:
             temporary = stack.enter_context(tempfile.TemporaryDirectory(prefix="haven-browser-"))
             root = Path(temporary)
             for name in ("home", "cache", "tmp"):
@@ -223,8 +187,7 @@ async def render(config, admission):
                     executable_path=config["chromium"], env=browser_env,
                     proxy={"server": "http://127.0.0.1:" + str(proxy.sockets[0].getsockname()[1]), "bypass": "<-loopback>"})
                 try:
-                    context = await browser.new_context(accept_downloads=False, service_workers="block",
-                                                        java_script_enabled=not shopify)
+                    context = await browser.new_context(accept_downloads=False, service_workers="block")
                     async def block_websocket(route):
                         await route.close()
                     await context.route_web_socket("**/*", block_websocket)
@@ -238,8 +201,6 @@ async def render(config, admission):
                             and parsed.username is None and parsed.password is None)
                         if request.is_navigation_request() and request.frame == page.main_frame:
                             allowed = allowed and request.method == "GET" and identity(request.url) == target
-                        elif shopify:
-                            allowed = False
                         elif parsed.hostname == VILGAIN_VERIFICATION_HOST:
                             allowed = allowed and request.method in ("GET", "HEAD", "POST") and request.resource_type in (
                                 "script", "fetch", "xhr")
@@ -251,8 +212,6 @@ async def render(config, admission):
                             await route.abort()
 
                     await context.route("**/*", route_request)
-                    if shopify:
-                        return await read_shopify(page, shop, url, preview=preview, catalog=catalog)
                     if vilgain:
                         return await render_vilgain(page, url, preview=preview)
                     if alza_stock:
@@ -303,35 +262,6 @@ async def read_alza_stock(page, url):
         if identity(page.url) == identity(url):
             availability = alza_history.visible_stock(labels)
     return {"http_status": status, "retry_after": delay, "availability": availability}
-
-
-async def read_shopify(page, shop, url, *, preview, catalog):
-    response = await page.goto(url, wait_until="commit", timeout=8000)
-    status = response.status if response is not None else None
-    headers = response.headers if response is not None else {}
-    retry = retry_delay(headers.get("retry-after"))
-    same_document = response is not None and identity(response.url) == identity(url)
-    media = headers.get("content-type", "").split(";", 1)[0].strip().lower()
-    if catalog:
-        result = {"http_status": status, "retry_after": retry, "urls": None}
-        if same_document and status == 200 and not retry and media == "application/json":
-            body = await response.body()
-            if len(body) <= MAX_CATALOG_BYTES:
-                result["urls"] = links(shop, body, "")
-        return result
-    if response is not None and not same_document:
-        return failure("redirect_denied")
-    if status in (401, 403, 429):
-        return failure("source_http_" + str(status), status="blocked", http_status=status, retry_after=retry)
-    if status != 200 or retry:
-        return failure("source_http_error", http_status=status, retry_after=retry)
-    if media not in ("text/html", "application/xhtml+xml"):
-        return failure("unsupported_content_type", http_status=status)
-    body = await response.body()
-    if len(body) > MAX_BYTES:
-        return failure("document_limit", http_status=status)
-    candidate = extract(body, url, resolve_fabini_variant=shop == FABINI, identify=True)
-    return offer_result(candidate, ADAPTERS[shop], shop, preview=preview, identify=True)
 
 
 async def render_vilgain(page, url, *, preview):
@@ -385,7 +315,7 @@ class BrowserServer(PeerServer):
         return super().allows_peer(uid) or uid == self.config.get("preview_uid")
 
     async def respond_to_peer(self, request, uid):
-        operations = {"browser.fetch"} if uid == self.ingress_uid else {"browser.preview", "browser.catalog"}
+        operations = {"browser.fetch"} if uid == self.ingress_uid else {"browser.preview"}
         if not isinstance(request, dict) or request.get("operation") not in operations | {alza_history.STOCK_OPERATION}:
             return self.response(None, "denied")
         return await self.respond(request)
@@ -421,8 +351,7 @@ class BrowserServer(PeerServer):
             result = decode(output)
             validate_browser_result(result, request)
             stock = request["operation"] == alza_history.STOCK_OPERATION
-            if (shop in SHOPIFY or stock) and (
-                    delay := result["retry_after"] or ((86400 if stock else 60) if result["http_status"] == 429 else 0)):
+            if stock and (delay := result["retry_after"] or (86400 if result["http_status"] == 429 else 0)):
                 self.retry_until[shop] = time.monotonic() + delay
             return result
         except TimeoutError:

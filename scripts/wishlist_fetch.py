@@ -19,7 +19,7 @@ from urllib.parse import unquote, urlencode, urljoin, urlsplit
 
 from scripts import wishlist_alza_history as alza_history
 from scripts.wishlist_collection import (
-    ADAPTERS, DATART_ADAPTER, FLAMARO_ADAPTER, KULINA_ADAPTER, POTTEN_ADAPTER, ROBOROCK_ADAPTER, VILGAIN_ADAPTER,
+    ADAPTERS, DATART_ADAPTER, FLAMARO_ADAPTER, KULINA_ADAPTER, POTTEN_ADAPTER, SHOPIFY_ADAPTER, VILGAIN_ADAPTER,
     validate_result,
 )
 from scripts.wishlist_discovery import product_link
@@ -32,10 +32,10 @@ from scripts.wishlist_protocol import MAX_FRAME, decode
 TIMEOUT = 10
 WEBER = "www.weber.com"
 WEBER_MAX_BYTES = 1024 * 1024
-CURL_HOSTS = frozenset({"www.fabini.cz", "www.kulina.cz"})
-REQUIRED_EVIDENCE = {"momenti-microdata-v1": "microdata", "fabini-jsonld-v1": "jsonld",
+CURL_HOSTS = frozenset({"www.kulina.cz"})
+REQUIRED_EVIDENCE = {"momenti-microdata-v1": "microdata", SHOPIFY_ADAPTER: "storefront_api",
                      "ifantazie-microdata-v1": "microdata", "alza-public-price-v1": "jsonld",
-                     "intimissimi-public-price-v1": "jsonld", ROBOROCK_ADAPTER: "jsonld", VILGAIN_ADAPTER: "jsonld",
+                     "intimissimi-public-price-v1": "jsonld", VILGAIN_ADAPTER: "jsonld",
                      KULINA_ADAPTER: "heureka_feed", POTTEN_ADAPTER: "jsonld", DATART_ADAPTER: "jsonld",
                      FLAMARO_ADAPTER: "jsonld"}
 
@@ -408,6 +408,10 @@ def search_kulina_catalog(query):
 def fetch(url, adapter, *, preview=False, identify=False):
     if adapter == alza_history.ADAPTER:
         return fetch_alza_history(url)
+    if adapter == SHOPIFY_ADAPTER:
+        from scripts.wishlist_shopify import fetch_offer
+
+        return fetch_offer(url, preview=preview, identify=identify)
     if adapter != KULINA_ADAPTER:
         return fetch_product_page(url, adapter, preview=preview, identify=identify)
 
@@ -444,11 +448,6 @@ def fetch_product_page(url, adapter, *, preview=False, identify=False):
             parse_vilgain = wishlist_vilgain.public_offer
         original = identity(url)
         current = url
-        if adapter == ROBOROCK_ADAPTER:
-            _, path, query = original
-            current = product_link(host, f"https://{host}{path}" + ("?" + urlencode(query) if query else ""))
-            if current is None or identity(current) != original:
-                raise FetchError("destination_denied")
         for hop in range(4):
             if source_host(current) != host or identity(current) != original:
                 raise FetchError("redirect_denied")
@@ -506,8 +505,7 @@ def fetch_product_page(url, adapter, *, preview=False, identify=False):
                 elif parse_vilgain is not None:
                     candidate = parse_vilgain(html, url)
                 else:
-                    candidate = extract(html, url, resolve_fabini_variant=adapter == "fabini-jsonld-v1",
-                                        identify=identify)
+                    candidate = extract(html, url, identify=identify)
                 return offer_result(candidate, adapter, host, retry_after=retry, preview=preview, identify=identify)
             finally:
                 client.close()

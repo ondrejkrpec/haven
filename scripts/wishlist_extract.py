@@ -9,7 +9,7 @@ import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from scripts.wishlist_money import observed_price, valid_original
-from scripts.wishlist_media import DATART, FABINI, FLAMARO, POTTEN, ROBOROCK, image_url, product_image
+from scripts.wishlist_media import DATART, FLAMARO, POTTEN, SHOPIFY, image_url, product_image
 
 MAX_BYTES = 4 * 1024 * 1024
 VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
@@ -22,7 +22,7 @@ SHOPTET = frozenset({"www.momenti.cz", "www.ifantazie.cz", "www.kulina.cz"})
 POTTEN_PRODUCT_PATH = re.compile(
     r"(?P<product>/p/[a-z0-9][a-z0-9-]*)(?:/(?P<variant>(?=[A-Z0-9-]{1,100}$)[A-Z0-9][A-Z0-9-]*-V[0-9]+))?"
 )
-ROBOROCK_PRODUCT_PATH = re.compile(r"(?:/collections/[a-z0-9][a-z0-9-]*)?(/products/[a-z0-9][a-z0-9-]*)")
+SHOPIFY_PRODUCT_PATH = re.compile(r"(?:/collections/[a-z0-9][a-z0-9-]*)?(/products/[a-z0-9][a-z0-9-]*)")
 HTML_PRODUCT_PATH = re.compile(r"/[a-z0-9][a-z0-9-]*\.html")
 DATART_STOCK_LABELS = {"state-inStock": "in_stock", "state-atSupplier": "backorder", "state-onlyPickup": "limited"}
 FLAMARO_STOCK_LABELS = {"skladem": "InStock", "na dotaz": "OutOfStock", "nedostupné": "OutOfStock",
@@ -49,7 +49,7 @@ def identity(url):
                          if not k.lower().startswith("utm_")
                          and not (parsed.hostname == POTTEN and k == "recommId")))
     host, path = parsed.hostname.lower(), parsed.path.rstrip("/") or "/"
-    if host == ROBOROCK and (product := ROBOROCK_PRODUCT_PATH.fullmatch(path)):
+    if host in SHOPIFY and (product := SHOPIFY_PRODUCT_PATH.fullmatch(path)):
         path = product[1]
     return host, path, query
 
@@ -220,71 +220,6 @@ def invalid_constant(value):
     raise ExtractionError("invalid_document")
 
 
-def single_fabini_variant(products, requested):
-    host, path, query = requested
-    if host != "www.fabini.cz" or not path.startswith("/products/") or query:
-        return None
-    variants, linked = set(), False
-    for product, source in products:
-        if source != "jsonld":
-            continue
-        product_url = one(product, "url", required=False)
-        main_product = product_url is not None and identity(product_url) == requested
-        for offer in values(product, "offers"):
-            if not isinstance(offer, dict) or "Offer" not in types(offer):
-                if main_product:
-                    return None
-                continue
-            offer_url = one(offer, "url", required=False)
-            offer_identity = identity(offer_url) if offer_url is not None else None
-            if offer_identity is None or offer_identity[:2] != (host, path):
-                if main_product:
-                    return None
-                continue
-            offer_query = offer_identity[2]
-            if (len(offer_query) != 1 or offer_query[0][0] != "variant"
-                    or not re.fullmatch(r"[1-9][0-9]{0,19}", offer_query[0][1])):
-                return None
-            variants.add(offer_query[0][1])
-            linked |= main_product
-    if linked and len(variants) == 1:
-        return f"https://{host}{path}?variant={variants.pop()}"
-    return None
-
-
-def roborock_variants(products, requested):
-    host, path, query = requested
-    if not re.fullmatch(r"/products/[a-z0-9][a-z0-9-]*", path):
-        return [], None
-    variants, defaults = [], set()
-    for product, source in products:
-        if source != "jsonld":
-            continue
-        product_url = one(product, "url", required=False)
-        if product_url is None or identity(product_url) != (host, path, ()):
-            continue
-        selected_sku = one(product, "sku", required=False)
-        offers = [(offer, one(offer, "sku", required=False)) for offer in values(product, "offers")
-                  if isinstance(offer, dict) and "Offer" in types(offer)]
-        selected_is_unique = selected_sku is not None and sum(sku == selected_sku for _, sku in offers) == 1
-        for offer, sku in offers:
-            url = one(offer, "url", required=False)
-            if url is None or sku is None:
-                continue
-            offer_host, offer_path, offer_query = identity(url)
-            if ((offer_host, offer_path) != (host, path) or len(offer_query) != 1
-                    or offer_query[0][0] != "variant" or not re.fullmatch(r"[1-9][0-9]{0,19}", offer_query[0][1])):
-                continue
-            image = values(offer, "image") or (values(product, "image") if selected_sku == sku else [])
-            scoped = {key: value for key, value in product.items()
-                      if key not in GTIN_FIELDS or (selected_is_unique and selected_sku == sku)}
-            variants.append(({**scoped, "sku": sku, "offers": [offer], "image": image}, source))
-            if selected_sku == sku:
-                defaults.add(f"https://{host}{path}?variant={offer_query[0][1]}")
-    default = defaults.pop() if not query and len(defaults) == 1 else None
-    return variants, default
-
-
 def gtin_key(value):
     if not isinstance(value, str) or not re.fullmatch(r"(?:[0-9]{8}|[0-9]{12,14})", value) or not int(value):
         return None
@@ -313,9 +248,6 @@ def exact_offer(products, requested, required_condition, *, identify=False, allo
             if availability is None:
                 raise ExtractionError("unknown_availability")
             if (requested[0] == POTTEN or allow_unpriced) and availability == "out_of_stock":
-                currency, price = None, None
-            elif (requested[0] == ROBOROCK and availability == "out_of_stock"
-                  and not values(offer, "price") and one(offer, "priceCurrency", required=False) in (None, "CZK")):
                 currency, price = None, None
             else:
                 currency = one(offer, "priceCurrency")
@@ -416,7 +348,7 @@ def crossed_out(nodes, current):
 
 
 def spaced_thousands(text):
-    # Roborock groups thousands with a dot. Czech decimals use a comma, so three digits after a dot are a group.
+    # Some shops group thousands with a dot. Czech decimals use a comma, so three digits after a dot are a group.
     return re.sub(r"(?<=[0-9])\.(?=[0-9]{3}(?![0-9]))", " ", text)
 
 
@@ -437,15 +369,6 @@ def page_original(host, document, product, current):
     if host in SHOPTET and product is not None:
         boxes = [node for node in visible_nodes(product) if has_class(node, "p-final-price-wrapper")]
         return boxed_original(boxes, "price-final-holder", "price-standard", current)
-    if host == FABINI:
-        boxes = [node for node in visible_nodes(document.root) if has_class(node, "fabini-price-display__prices")]
-        return boxed_original(boxes, "fabini-price-display__price", "fabini-price-display__compare", current)
-    if host == ROBOROCK:
-        # The template keeps the sale markup in the page and shows it only under price--on-sale.
-        boxes = [sale for main in visible_nodes(document.root) if (main.attrs.get("id") or "").startswith("price-template--")
-                 for price in visible_nodes(main) if has_class(price, "price--on-sale")
-                 for sale in visible_nodes(price) if has_class(sale, "price__sale")]
-        return boxed_original(boxes, "price-item--sale", "price-item--regular", current)
     return None
 
 
@@ -581,7 +504,7 @@ def flamaro_offer(products, document, requested, source_url, required_condition,
     return offer, flamaro_image(document, detail, source_url, title)
 
 
-def extract(html, source_url, *, http_status=200, required_condition=None, resolve_fabini_variant=False, identify=False):
+def extract(html, source_url, *, http_status=200, required_condition=None, identify=False):
     """Return a candidate; a shop can additionally require an explicit item condition."""
     output = {"schema_version": 1, "http_status": http_status, "model_calls": 0}
     if http_status in (401, 403, 429):
@@ -646,26 +569,14 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
                 products.extend((p, "jsonld") for p in json_products(value))
         if not products:
             raise ExtractionError("product_data_missing")
-        variant_url = None
         potten_image = None
         if potten_path:
             products, potten_image = potten_product(products, document, requested, potten_path, source_url)
-        if requested[0] == ROBOROCK:
-            if set(canonical) != {(requested[0], requested[1], ())}:
-                raise ExtractionError("canonical_mismatch")
-            products, variant_url = roborock_variants(products, requested)
         if flamaro:
             offer, image = flamaro_offer(products, document, requested, source_url, required_condition, identify=identify)
             evidence = ["jsonld"]
         else:
-            offer, evidence, image = exact_offer(products, identity(variant_url) if variant_url else requested,
-                                                 required_condition, identify=identify)
-        if offer is None and resolve_fabini_variant and requested in canonical:
-            variant_url = single_fabini_variant(products, requested)
-            if variant_url:
-                offer, evidence, image = exact_offer(
-                    [(product, source) for product, source in products if source == "jsonld"],
-                    identity(variant_url), required_condition, identify=identify)
+            offer, evidence, image = exact_offer(products, requested, required_condition, identify=identify)
         if offer is None:
             raise ExtractionError("exact_offer_missing")
         if kulina_detail is not None and (offer["currency"] != "CZK" or offer["price"] != kulina_public_price(kulina_detail)):
@@ -675,8 +586,6 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
         shoptet_detail = shoptet_details[0] if len(shoptet_details) == 1 else None
         if original := page_original(requested[0], document, shoptet_detail, offer["price"]):
             offer["original_price"] = original
-        if variant_url:
-            result["variant_url"] = variant_url
         if image := potten_image or image:
             result["image_url"] = image
         return result

@@ -17,7 +17,7 @@ from scripts.wishlist_discovery import CATALOGS, KULINA, MAX_RESULTS, product_li
 from scripts.wishlist_domain import source_host
 from scripts.wishlist_extract import gtin_key
 from scripts.wishlist_language_contract import PRODUCT_CATEGORIES, discovery_query
-from scripts.wishlist_media import FABINI, ROBOROCK, DATART, FLAMARO, IMAGE_FRAME_LIMIT, image_url
+from scripts.wishlist_media import DATART, FLAMARO, IMAGE_FRAME_LIMIT, image_url
 from scripts.wishlist_money import cents, usual_price, valid_price
 from scripts.wishlist_socket import PeerServer
 
@@ -28,16 +28,12 @@ RESULT_TTL = 900
 class PreviewServer(PeerServer):
     def __init__(self, path, *, ingress_uid, fetcher=run_fetch_process, clock=time.monotonic, category_endpoint=None,
                  image_fetcher=run_image_process, alza_history_enabled=False, catalog_fetcher=fetch_process,
-                 vilgain_browser=None, roborock_browser=None, fabini_browser=None, alza_stock_browser=None):
+                 vilgain_browser=None, alza_stock_browser=None):
         super().__init__(path, ingress_uid=ingress_uid, deadline=25, max_connections=4, response_limit=IMAGE_FRAME_LIMIT)
         if vilgain_browser is not None:
             self.deadline = 36
         self.vilgain_browser = vilgain_browser
         self.alza_stock_browser = alza_stock_browser
-        browsers = {ROBOROCK: roborock_browser, FABINI: fabini_browser}
-        self.shopify_browsers = {shop: endpoint for shop, endpoint in browsers.items() if endpoint is not None}
-        # Discovery visits shops concurrently but the isolated worker accepts one request at a time.
-        self.shopify_lock = asyncio.Lock()
         self.adapters = {host: adapter for host, adapter in ADAPTERS.items() if host != alza_history.SHOP}
         if alza_history_enabled:
             self.adapters[alza_history.SHOP] = alza_history.ADAPTER
@@ -98,11 +94,8 @@ class PreviewServer(PeerServer):
         if not self.reserve_host(host):
             return result | {"data": {"status": "retry_later"}}
         try:
-            if host in self.shopify_browsers:
-                outcome = await self.read_shopify(host, url)
-            else:
-                identity = {"identify": True} if host in CATALOGS else {}
-                outcome = await self.fetcher({"url": url, "adapter": adapter}, timeout=8, preview=True, **identity)
+            identity = {"identify": True} if host in CATALOGS else {}
+            outcome = await self.fetcher({"url": url, "adapter": adapter}, timeout=8, preview=True, **identity)
             if self.vilgain_browser is not None and adapter == VILGAIN_ADAPTER and vilgain_needs_browser(outcome):
                 try:
                     candidate = await socket_request(self.vilgain_browser, {"protocol_version": 1,
@@ -174,27 +167,10 @@ class PreviewServer(PeerServer):
         self.next_attempt[host] = now + 2
         return True
 
-    async def read_shopify(self, host, url):
-        from scripts.wishlist_fetch import failure
-
-        if not product_link(host, url):
-            return failure("destination_denied")
-        try:
-            request = {"protocol_version": 1, "operation": "browser.preview", "url": url}
-            async with self.shopify_lock:
-                result = await socket_request(self.shopify_browsers[host], request, timeout=10)
-            validate_result({key: value for key, value in result.items() if key != "variant_url"}, shop=host)
-            return result
-        except (OSError, EOFError, ValueError, TimeoutError):
-            return failure("network_failed")
-
     async def identify(self, host, url):
-        if host in self.shopify_browsers:
-            result = await self.read_shopify(host, url)
-        else:
-            result = await self.fetcher({"url": url, "adapter": self.adapters[host]},
-                                        timeout=7 if host in (FLAMARO, KULINA) else 4.5,
-                                        preview=True, identify=True)
+        result = await self.fetcher({"url": url, "adapter": self.adapters[host]},
+                                    timeout=7 if host in (FLAMARO, KULINA) else 4.5,
+                                    preview=True, identify=True)
         self.defer_host(host, result)
         return result
 
@@ -208,14 +184,7 @@ class PreviewServer(PeerServer):
             return None
 
     async def search_catalog(self, host, query):
-        if host in self.shopify_browsers:
-            request = {"protocol_version": 1, "operation": "browser.catalog", "shop": host, "query": query}
-            async with self.shopify_lock:
-                result = await socket_request(self.shopify_browsers[host], request, timeout=7)
-            if set(result) != {"http_status", "retry_after", "urls"}:
-                return None
-        else:
-            result = await self.catalog_fetcher({"shop": host, "query": query}, timeout=7 if host == KULINA else 4, mode="--catalog")
+        result = await self.catalog_fetcher({"shop": host, "query": query}, timeout=7 if host == KULINA else 4, mode="--catalog")
         self.defer_host(host, result)
         return result.get("urls")
 
@@ -379,7 +348,7 @@ class PreviewServer(PeerServer):
 
 
 async def serve(path, ingress_uid, language_uid, *, alza_history_enabled=False, vilgain_browser_uid=None,
-                roborock_browser_uid=None, fabini_browser_uid=None, alza_stock_browser_uid=None):
+                alza_stock_browser_uid=None):
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -392,8 +361,6 @@ async def serve(path, ingress_uid, language_uid, *, alza_history_enabled=False, 
 
     server = PreviewServer(path, ingress_uid=ingress_uid, category_endpoint=category_endpoint,
                            alza_history_enabled=alza_history_enabled, vilgain_browser=browser_endpoint(vilgain_browser_uid),
-                           roborock_browser=browser_endpoint(roborock_browser_uid),
-                           fabini_browser=browser_endpoint(fabini_browser_uid),
                            alza_stock_browser=browser_endpoint(alza_stock_browser_uid))
     await server.start()
     try:
@@ -409,13 +376,11 @@ def main():
     parser.add_argument("--language-uid", type=int)
     parser.add_argument("--alza-history", action="store_true")
     parser.add_argument("--vilgain-browser-uid", type=int)
-    parser.add_argument("--roborock-browser-uid", type=int)
-    parser.add_argument("--fabini-browser-uid", type=int)
     parser.add_argument("--alza-stock-browser-uid", type=int)
     args = parser.parse_args()
     asyncio.run(serve(args.socket, args.client_uid, args.language_uid, alza_history_enabled=args.alza_history,
-                      vilgain_browser_uid=args.vilgain_browser_uid, roborock_browser_uid=args.roborock_browser_uid,
-                      fabini_browser_uid=args.fabini_browser_uid, alza_stock_browser_uid=args.alza_stock_browser_uid))
+                      vilgain_browser_uid=args.vilgain_browser_uid,
+                      alza_stock_browser_uid=args.alza_stock_browser_uid))
 
 
 if __name__ == "__main__":

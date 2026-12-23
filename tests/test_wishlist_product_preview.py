@@ -50,13 +50,6 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
                 fetch_browser.assert_not_awaited()
 
     def test_public_catalog_links_allow_only_reviewed_product_urls(self):
-        def result(url):
-            return {"url": url, "price": -100}
-
-        candidates = ["/products/match?_psq=synthetic&variant=123", "//elsewhere.example/products/invalid",
-                      "/products/wrong?new_variant=123"]
-        body = json.dumps({"resources": {"results": {"products": list(map(result, candidates))}}}).encode()
-        self.assertEqual(links("www.fabini.cz", body), ["https://www.fabini.cz/products/match?variant=123"])
         html = b'<a href="/non-product/">Link</a><a class="name" data-micro="url" href="/synthetic/">Product</a>'
         self.assertEqual(links("www.ifantazie.cz", html), ["https://www.ifantazie.cz/synthetic/"])
 
@@ -275,7 +268,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_category_and_preview_photo_use_only_verified_cached_metadata(self):
         item = "https://www.fabini.cz/products/synthetic"
-        picture = "https://cdn.shopify.com/synthetic.png"
+        picture = "https://cdn.shopify.com/s/files/1/0000/0000/0001/files/synthetic.png"
         fetcher = AsyncMock(return_value={"status": "ok", "http_status": 200, "retry_after": 0,
                                           "image_url": picture, "offer": {
                                               "name": "Syntetická pánev", "price": "199.00", "currency": "CZK", "availability": "in_stock"}})

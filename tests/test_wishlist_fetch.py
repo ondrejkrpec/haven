@@ -16,12 +16,11 @@ import unittest
 from unittest.mock import Mock, patch
 
 from scripts import wishlist_alza_history as alza_history, wishlist_fetch as fetch
-from scripts.wishlist_extract import extract
 from scripts.wishlist_collector import run_fetch
 from tests.test_wishlist_extract import page, product
 
-URL = "https://www.fabini.cz/products/synthetic?variant=two"
-ADAPTER = "fabini-jsonld-v1"
+URL = "https://www.momenti.cz/synthetic/?variant=two"
+ADAPTER = "momenti-microdata-v1"
 VILGAIN = "https://vilgain.cz/synthetic"
 VILGAIN_VARIANT = VILGAIN + "/small-10001"
 FLAMARO_URL = "https://www.flamaro.cz/synthetic-black.html"
@@ -100,6 +99,11 @@ def shoptet_page(url):
         </div>
       </div>
     </main>'''.encode()
+
+
+def conditional_page(name):
+    return shoptet_page(URL).replace(b'<meta itemprop="price" content="249.90">',
+                                     b'<meta itemprop="price" content="249.90"><meta itemprop="%s" content="3">' % name.encode())
 
 
 def kulina_item(url, *, sku="SYNTHETIC-24", price="1249,90", delivery="0", ean="0000000000017", extra=""):
@@ -260,50 +264,6 @@ class FetchTests(unittest.TestCase):
                 result = fetch.fetch_image("www.alza.cz", url)
                 self.assertEqual(result.get("mime") == "image/png", accepted)
 
-    def test_roborock_bare_link_uses_the_shop_selected_variant_and_pins_preview_url(self):
-        url = "https://roborock.cz/products/synthetic"
-        primary_url = url + "?variant=100000001"
-        alternative = url + "?variant=100000002"
-        first = product(url=primary_url, sku="SYNTHETIC-BASE")["offers"]
-        second = product(url=alternative, price="350", sku="SYNTHETIC-SET")["offers"]
-        image = "https://roborock.cz/cdn/shop/files/synthetic.png?v=100"
-        record = product() | {"url": url, "sku": "SYNTHETIC-BASE", "offers": [first, second], "image": image}
-        canonical = f'<link rel="canonical" href="{url}">'
-        html = (canonical + page(record)).encode()
-        with self.responses((200, {"Content-Type": "text/html"}, html)):
-            result = fetch.fetch(url, fetch.ROBOROCK_ADAPTER, preview=True)
-            self.assertEqual(result["offer"]["price"], "249.90")
-            self.assertEqual(result["variant_url"], primary_url)
-            self.assertEqual(result["image_url"], image)
-        with self.responses((200, {"Content-Type": "text/html"}, html)):
-            result = fetch.fetch(url, fetch.ROBOROCK_ADAPTER)
-            self.assertEqual(result["offer"]["sku"], "SYNTHETIC-BASE")
-            self.assertNotIn("variant_url", result)
-        with self.responses((200, {"Content-Type": "text/html"}, html)):
-            result = fetch.fetch(alternative, fetch.ROBOROCK_ADAPTER)
-            self.assertEqual(result["offer"]["sku"], "SYNTHETIC-SET")
-            self.assertEqual(result["offer"]["price"], "350.00")
-            self.assertNotIn("image_url", result)
-        for changed in (record | {"sku": "UNCONFIRMED"}, record | {"offers": [first, second | {"sku": "SYNTHETIC-BASE"}]},
-                        record | {"offers": [first | {"validForMemberTier": "club"}, second]}):
-            with self.responses((200, {"Content-Type": "text/html"}, (canonical + page(changed)).encode())):
-                self.assertEqual(fetch.fetch(url, fetch.ROBOROCK_ADAPTER)["reason"], "offer_unverified")
-
-        sold_out = first | {"availability": "https://schema.org/OutOfStock", "gtin13": 1234567890128}
-        del sold_out["price"]
-        html = (canonical + page(record | {"offers": [sold_out, second]})).encode()
-        with self.responses((200, {"Content-Type": "text/html"}, html)) as (clients, _):
-            collection = url.replace("/products/", "/collections/synthetic-category/products/")
-            result = fetch.fetch(collection, fetch.ROBOROCK_ADAPTER, preview=True, identify=True)
-            self.assertEqual(clients[0].request.call_args.args[1], "/products/synthetic")
-            self.assertEqual(result["variant_url"], primary_url)
-            self.assertEqual(result["reason"], "source_out_of_stock")
-            self.assertEqual(result["gtin"], "1234567890128")
-        with self.responses() as (_, connect):
-            self.assertEqual(fetch.fetch(url.replace("roborock.cz", "cz.roborock.com"),
-                                         fetch.ROBOROCK_ADAPTER)["reason"], "destination_denied")
-            connect.assert_not_called()
-
     def test_vilgain_preview_and_collection_agree_on_exact_variant(self):
         picture = "https://cdn.vilgain.com/image/product/facebook-preview/00000000-0000-0000-0000-000000000001?v=100"
         adapter = fetch.VILGAIN_ADAPTER
@@ -394,37 +354,6 @@ class FetchTests(unittest.TestCase):
                 self.assertEqual(result["offer"]["price"], "249.90")
                 self.assertEqual(result.get("original_price"), expected)
 
-    def test_shopify_original_price_comes_from_the_main_product_only(self):
-        fabini = "https://www.fabini.cz/products/synthetic?variant=123456"
-        roborock = "https://roborock.cz/products/synthetic?variant=123456"
-
-        def fabini_box(original, current="249,90 Kč"):
-            return (f'<div class="fabini-price-display__prices"><p class="fabini-price-display__compare">{original}</p>'
-                    f'<p class="fabini-price-display__price">{current}</p></div>')
-
-        def roborock_box(original, current="1.249,90 Kč", state="price--on-sale", name="price-template--1__main"):
-            return (f'<div id="{name}"><div class="price {state}"><div class="price__regular">'
-                    f'<span class="price-item--regular">{current}</span></div><div class="price__sale">'
-                    f'<s class="price-item--regular">{original}</s><span class="price-item--sale">{current}</span></div></div></div>')
-
-        card = '<span class="compare-at-price">9 999 Kč</span>'
-        cases = [(fabini, "249.90", markup, expected) for markup, expected in (
-            (fabini_box("2&nbsp;147 Kč") + card, "2147.00"), (card, None), (fabini_box("199 Kč"), None),
-            (fabini_box("299 Kč", "199 Kč"), None), (fabini_box("299 Kč") * 2, None))]
-        cases += [(roborock, "1249.90", markup, expected) for markup, expected in (
-            (roborock_box("36.990 Kč") + roborock_box("9.999 Kč", name="price-Sticky-template--1__main"), "36990.00"),
-            (roborock_box("36.990 Kč", state=""), None), (roborock_box("36.990 Kč", "999 Kč"), None),
-            (roborock_box("36.99 Kč"), None), (roborock_box("36.990 Kč", name="price-Sticky-template--1__main"), None))]
-        for url, price, markup, expected in cases:
-            base = url.split("?")[0]
-            record = product(url=url, price=price)
-            record = record | {"url": base, "sku": "SYNTHETIC-1", "offers": record["offers"] | {"sku": "SYNTHETIC-1"}}
-            html = f'<link rel="canonical" href="{base}">' + page(record) + markup
-            with self.subTest(url=url, markup=markup):
-                result = extract(html, url)
-                self.assertEqual((result["status"], result.get("offer", {}).get("price")), ("extracted", price))
-                self.assertEqual(result["offer"].get("original_price"), expected)
-
     def test_datart_sale_uses_the_displayed_price_and_keeps_the_original(self):
         url = "https://www.datart.cz/synthetic.html"
         strike = ('<span class="cut-price--strike"><span class="sr-only">Nejnižší cena za posledních 30 dní.</span>'
@@ -458,7 +387,7 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(result.get("original_price"), expected)
 
     def test_structured_variant_extraction_is_not_a_verified_discount(self):
-        html = page([product(url=URL.replace("two", "one"), price="1"), product(url=URL)]).encode()
+        html = shoptet_page(URL.replace("two", "one")).replace(b"249.90", b"1.00") + shoptet_page(URL)
         with self.responses((200, {"Content-Type": "text/html; charset=utf-8"}, html)) as (clients, _), \
                 patch.dict(os.environ, {"HTTPS_PROXY": "http://127.0.0.1:1234", "HTTP_PROXY": "synthetic"}):
             result = fetch.fetch(URL, ADAPTER)
@@ -470,60 +399,21 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(headers["Accept-Encoding"], "identity")
             clients[0].close.assert_called_once()
 
-    def test_fabini_collection_resolves_the_same_single_variant_as_preview(self):
-        base = URL.split("?")[0]
-        variant = base + "?variant=123456"
-        record = product(url=variant) | {"url": base}
-        html = (f'<link rel="canonical" href="{base}">' + page(record)).encode()
-        with self.responses((200, {"Content-Type": "text/html"}, html)):
-            result = fetch.fetch(base + "?utm_source=synthetic", ADAPTER, preview=True)
-        self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["variant_url"], variant)
-        self.assertEqual(result["offer"]["price"], "249.90")
-        with self.responses((429, {"Retry-After": "60"}, b"")):
-            blocked = fetch.fetch(base, ADAPTER, preview=True)
-        self.assertEqual((blocked["reason"], blocked["retry_after"]), ("source_http_429", 60))
-        with self.responses((200, {"Content-Type": "text/html"}, html)):
-            collected = fetch.fetch(base, ADAPTER)
-        self.assertEqual(collected["status"], "ok")
-        self.assertEqual(collected["offer"], result["offer"])
-        self.assertNotIn("variant_url", collected)
-        with self.responses((200, {"Content-Type": "text/html"}, html)):
-            self.assertEqual(fetch.fetch(base + "?variant=654321", ADAPTER)["reason"], "offer_unverified")
-        with self.responses((200, {"Content-Type": "text/html"}, html)):
-            exact = fetch.fetch(variant, ADAPTER)
-        self.assertEqual(exact["status"], "ok")
-        self.assertNotIn("variant_url", exact)
-
-    def test_fabini_requires_an_unambiguous_variant_linked_to_the_canonical_product(self):
-        base = URL.split("?")[0]
-        variant = base + "?variant=123456"
-        canonical = f'<link rel="canonical" href="{base}">'
-        main = product(url=variant) | {"url": base}
-        other = product(url=base + "?variant=654321") | {"url": base + "?variant=654321"}
-        for html in (page(main), canonical + page(product(url=variant)), canonical + page([main, other]),
-                     canonical + page(product(url=variant + "&size=synthetic") | {"url": base}),
-                     canonical + page(product(url=variant.replace("/synthetic?", "/different?")) | {"url": base})):
-            for preview in (False, True):
-                with self.subTest(html=html, preview=preview), self.responses(
-                        (200, {"Content-Type": "text/html"}, html.encode())):
-                    self.assertEqual(fetch.fetch(base, ADAPTER, preview=preview)["reason"], "offer_unverified")
-
     def test_redirect_rechecks_identity_and_refuses_other_hosts_private_ips_and_variants(self):
-        for target in ("http://www.fabini.cz/products/synthetic?variant=two", "https://127.0.0.1/",
-                       "https://other.example/products/synthetic?variant=two", "?variant=one",
-                       "https://user:secret@www.fabini.cz/products/synthetic?variant=two", "/other"):
+        for target in ("http://www.momenti.cz/synthetic/?variant=two", "https://127.0.0.1/",
+                       "https://other.example/synthetic/?variant=two", "?variant=one",
+                       "https://user:secret@www.momenti.cz/synthetic/?variant=two", "/other"):
             with self.subTest(target=target), self.responses((302, {"Location": target}, b"")) as (_, connect):
                 self.assertEqual(fetch.fetch(URL, ADAPTER)["status"], "failed")
                 self.assertEqual(connect.call_count, 1)
-        body = page(product(url=URL)).encode()
+        body = shoptet_page(URL)
         with self.responses((301, {"Location": URL + "&utm_source=synthetic"}, b""),
                             (200, {"Content-Type": "text/html"}, body)) as (_, connect):
             self.assertEqual(fetch.fetch(URL, ADAPTER)["status"], "ok")
             self.assertEqual(connect.call_count, 2)
 
     def test_rebinding_between_redirects_is_rejected_before_connect(self):
-        url = URL.replace("www.fabini.cz", "www.momenti.cz")
+        url = URL
         public = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("8.8.8.8", 443))
         private = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", 443))
         client = Mock()
@@ -556,8 +446,8 @@ class FetchTests(unittest.TestCase):
                               ({"Content-Type": "text/html", "Content-Encoding": "gzip"}, b""),
                               ({"Content-Type": "application/json"}, b"{}"),
                               ({"Content-Type": "text/html"}, b"x" * (fetch.MAX_BYTES + 1)),
-                              ({"Content-Type": "text/html"}, page(product(url=URL, validForMemberTier="club")).encode()),
-                              ({"Content-Type": "text/html"}, page(product(url=URL, eligibleQuantity={"value": 3})).encode())):
+                              ({"Content-Type": "text/html"}, conditional_page("validForMemberTier")),
+                              ({"Content-Type": "text/html"}, conditional_page("eligibleQuantity"))):
             with self.subTest(headers=headers), self.responses((200, headers, body)):
                 self.assertEqual(fetch.fetch(URL, ADAPTER)["status"], "failed")
 

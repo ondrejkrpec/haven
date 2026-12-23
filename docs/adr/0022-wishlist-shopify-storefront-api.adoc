@@ -1,0 +1,21 @@
+= ADR 0022: Read Shopify shops through the Storefront API
+
+Status: accepted 2026-12-23.
+
+== Context
+
+Fabini and Roborock run on Shopify. Haven read their product pages and changed the client each time the shops refused it: the Python client received HTTP 429, then curl with HTTP/2 did, and finally the isolated browser received HTTP 403 while a plain request from the same VPS succeeded. Each shop also had its own page parsing and its own browser switch.
+
+== Decision
+
+One adapter reads every supported Shopify shop through the public Storefront API without an access token. It replaces the page readers, the browser path and the predictive search for these shops. Hosts stay on an explicit list.
+
+Haven keeps its identifying User-Agent, honors refusals and does not switch to another client after one. It does not disguise the browser or rotate addresses.
+
+== Consequences
+
+* A request returns about 1 KB of typed data. Theme changes no longer affect price reading.
+* A new shop on the platform needs its host in the lists instead of new parsing.
+* The API version must be raised once a year.
+* Shopify applies bot limits to this API too. Signed requests through Web Bot Auth are the next step if unsigned access becomes unreliable.
+* Discounts applied only in the cart or after sign-in remain invisible, as before.

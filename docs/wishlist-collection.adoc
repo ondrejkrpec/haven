@@ -96,7 +96,7 @@ Set `haven_wishlist_alza_stock_browser_enabled: true` in the guarded web upgrade
 
 A successful check can carry `original_price`, the pre-discount price the shop states for the exact variant. It must be a CZK amount above the current price. A missing or ambiguous value is dropped without affecting the current price. Alza takes it from the last day of the `originalPrice` series in the Hlídač shopů response, and Vilgain from the crossed-out price of the selected variant. Momenti, iFantazie and Kulina take it from the main price box, which must also display the verified current price. Flamaro takes it from the crossed-out amount in the order form, and Datart from the crossed-out amount in the product detail. Vilgain and Datart label theirs as the lowest price of the last 30 days. During a sale Datart keeps the original amount in the JSON-LD `price` and the current one in `salePrice`; the displayed price must confirm the latter.
 
-The readers were checked on 2026-12-23 against real discounted pages of Momenti, iFantazie, Flamaro and Datart. Kulina shares the Shoptet markup but had no sampled discount. Fabini and Roborock take the original price from the main product's price block, which must also display the verified current price; Roborock shows its block only in the on-sale state. Both were checked the same day on one real discounted page each, loaded with the isolated browser's settings after plain requests from the workstation had returned HTTP 429. The sampled Intimissimi and Potten & Pannen pages had no discount, so these two do not read a pre-discount price yet.
+The readers were checked on 2026-12-23 against real discounted pages of Momenti, iFantazie, Flamaro and Datart. Kulina shares the Shoptet markup but had no sampled discount. Shopify shops state it as the variant's `compareAtPrice`. The sampled Intimissimi and Potten & Pannen pages had no discount, so these two do not read a pre-discount price yet.
 
 Alza remains outside automatic offer discovery. A 2026-12-12 workstation probe against two public Czech product details returned HTTP 403. The existing Hlídač shopů detail returned the numeric Alza item ID and price history for a sampled product, with no EAN or manufacturer part number. Alza's documented https://www.alza.cz/listing-z-xml-feedu[Trade feed] imports seller listings. Discovery needs a readable catalog and a source that binds the exact Czech Alza product ID to a verifiable GTIN.
 
@@ -106,7 +106,7 @@ Only HTTPS port 443 without URL credentials, fragments, controls or backslashes 
 
 For every hop, resolve once and reject the entire answer if any address is nonpublic or a disallowed mapped/tunnel/translation address. Connect the exact checked numeric sockaddr and verify its peer while retaining the original hostname for TLS SNI/certificate verification. DNS and slow streams are bounded by the whole-process deadline and ten-second socket timeouts.
 
-Kulina and the direct Fabini client use the system `/usr/bin/curl` HTTPS/HTTP2 transport. The full DNS answer is checked by the same validator and curl receives only the selected numeric address through `--resolve`, retaining the original host for TLS verification. It requires curl 8.4.0 or newer with HTTP2 support; preparation checks that prerequisite without installing or upgrading OS packages. Runtime validation fails closed if that executable is missing or unsuitable. This system component follows the host's package maintenance policy, separately from the hash-pinned Python dependencies.
+Kulina uses the system `/usr/bin/curl` HTTPS/HTTP2 transport. The full DNS answer is checked by the same validator and curl receives only the selected numeric address through `--resolve`, retaining the original host for TLS verification. It requires curl 8.4.0 or newer with HTTP2 support; preparation checks that prerequisite without installing or upgrading OS packages. Runtime validation fails closed if that executable is missing or unsuitable. This system component follows the host's package maintenance policy, separately from the hash-pinned Python dependencies.
 
 The curl subprocess has a clean environment, disabled user configuration/netrc/proxies, an unchanged identifying User-Agent and a single URL supplied through stdin. Globbing, automatic redirects and retries are disabled. Each hop gets a fresh bounded process: ten-second connection/low-speed limits, thirty-second transfer limit, the outer forty-second collection worker deadline, a 4 MiB streaming body limit for product pages (512 KiB for photos) and a 64 KiB accepted-header limit. Error bodies cannot supply a price. Header/status, encoding, content length, redirects, exact variant and structured-data validation still run in the existing worker. Real HTTP 429/Retry-After responses retain the existing host-wide scheduling delay; there is no immediate fallback request. See the https://github.com/curl/curl/blob/curl-8_18_0/docs/cmdline-opts/resolve.md[curl resolve contract] and https://github.com/curl/curl/blob/curl-8_18_0/docs/cmdline-opts/max-filesize.md[streaming-size-limit version boundary].
 
@@ -116,10 +116,9 @@ Allow at most three redirects, retaining original hostname and exact normalized 
 |===
 |Host |Adapter |Required structured evidence
 |`www.momenti.cz` |`momenti-microdata-v1` |Scoped Product/Offer microdata.
-|`www.fabini.cz` |`fabini-jsonld-v1` |Exact-offer JSON-LD, preserving variant queries.
+|`www.fabini.cz`, `roborock.cz` |`shopify-storefront-v1` |Exact variant in the shop's public Shopify Storefront API, see <<shopify>>.
 |`www.ifantazie.cz` |`ifantazie-microdata-v1` |Scoped Shoptet Product/Offer microdata; shipping/banner prices are not product prices.
 |`www.alza.cz` |`alza-public-price-v1` |Exact new-product JSON-LD plus matching primary visible gross price; optional isolated virtual browser.
-|`roborock.cz` |`roborock-cz-shopify-v1` |Exact CZK price, availability, variant SKU and optional GTIN in the Czech Shopify product JSON-LD. A bare link uses the verified selected SKU. Product links within collections resolve to the same canonical listing.
 |`www.intimissimi.com` |`intimissimi-public-price-v1` |CZ full model/colour/size PID, matching selected variant, public JSON-LD/visible CZK price and exact-size inventory.
 |`vilgain.cz` |`vilgain-jsonld-v1` |Czech product picker and the exact variant's JSON-LD Offer, verified against the displayed CZK price.
 |`www.kulina.cz` |`kulina-heureka-feed-v1` |Exact Czech product microdata with a matching visible CZK price, or an exact offer in the Czech Heureka feed.
@@ -157,22 +156,33 @@ Every stored observation has `conditions_verification=not_verified`. Structured 
 
 Lists show the last price/date, uncertainty and collection status. Details add availability, full observation time, latest failure and next deadline; the structured get API returns ten recent observations. Failure retains the prior amount/time. A missed deadline by more than an hour displays stale. Telegram read receipts remain historical; send a fresh request for current state. Natural-language price questions retain W5 restrictions; deterministic list/detail show saved observations.
 
-== Czech Roborock storefront
+[#shopify]
+== Shopify shops
 
-The shop's public product documents link each offer to its own Shopify variant. Verify the canonical product, exact variant, SKU and CZK price. The shop's predictive search can lead to listings by EAN. Each candidate passes the same exact-offer check before it is suggested.
+All Shopify shops share one adapter in `scripts/wishlist_shopify.py`. It asks the shop's own domain for one variant through the public https://shopify.dev/docs/api/storefront[Storefront API] without an access token, instead of downloading the page made for people. Preview, scheduled collection and catalog search use the same request, transport checks and identifying User-Agent. No browser is involved. link:adr/0022-wishlist-shopify-storefront-api.adoc[ADR 0022] records why.
 
-Set `haven_wishlist_roborock_browser_enabled: true` in the wishlist web deployment configuration to use the prepared isolated Chromium service for Roborock preview, collection and catalog searches. The browser requests the public document without JavaScript and uses the same bounded JSON-LD extractor as direct collection. Its egress is limited to this shop for these requests. A server response with `Retry-After` postpones subsequent requests.
+* An explicit `variant` in the link must exist and belong to the product in the link. A bare link means the variant the shop itself selects, and the preview fills in its exact URL. Links within collections resolve to the same product. Collection still checks the saved SKU and currency.
+* The request asks for the Czech market. Only a CZK price is accepted. A price that needs a subscription or a minimum quantity stays unverified.
+* A sold-out variant keeps its price and is reported as out of stock. A variant sold without stock is a backorder.
+* When a shop leaves the SKU empty, the Shopify variant number identifies the choice.
+* A barcode search suggests only variants carrying the same barcode. Each suggestion is then read and verified like any other offer.
 
+A refusal, `Retry-After` and the API's own `THROTTLED` answer postpone further requests to that shop. No other client is tried. Shopify applies its strictest limits to unsigned automated clients. https://shopify.dev/docs/api/usage/web-bot-auth[Web Bot Auth] signatures would raise them and could be added to this one request if the limits become a problem.
 
-== Fabini product reads
+To add a shop on the platform:
 
-Set `haven_wishlist_fabini_browser_enabled: true` in the private wishlist web deployment variables to use the prepared isolated Chromium service for Fabini. This selects the browser before the first product or catalog request. A rejected request never triggers an immediate retry through another client. Installations without this option retain the direct HTTP/2 client.
+. Confirm that `https://<shop>/api/<version>/graphql.json` answers a product query with a CZK price that matches the page. Shops with their own front end may not serve the API on their public domain.
+. Add the host to `SHOPIFY` in `scripts/wishlist_media.py`, to `HOSTS` in `scripts/wishlist_observability.py` and to the allowed hosts in `ops/wishlist-observability.yml`.
 
-The browser reads only the requested public document on `www.fabini.cz` with scripts and subresources disabled. The same JSON-LD rules apply to preview and collection. An explicit variant must match exactly. A plain product link requires a single variant linked to the canonical product. Collection still checks the saved SKU and currency. Catalog suggestions require a matching GTIN and owner confirmation.
+Shopify supports each API version for one year. A test fails once `API_VERSION` reaches that age, so the version is raised and checked against a live shop in time.
 
-The browser shares a shop's Retry-After across product checks, previews and catalog searches. Fabini and Roborock have separate deadlines. Discovery serializes their requests to the single browser worker. The existing durable collection schedule and preview cooldowns still apply.
+The 2026-12-23 check from the VPS read five saved Fabini and Roborock offers. SKU, price, original price, availability and barcode were identical to the previous page reader for all five. This was a short check and does not establish long-term limits.
+
+Upgrading from a release with `haven_wishlist_fabini_browser_enabled` or `haven_wishlist_roborock_browser_enabled`: remove both variables. The web playbook drops the old browser endpoints from the collector configuration while the browser remains enabled for Vilgain or Alza stock. Without those two, remove `fabini_browser` and `roborock_browser` from `/etc/haven-wishlist-collector/config.json` during the upgrade.
 
 == Fabini transport repair, 2026-11-15
+
+Historical record. The shared Shopify adapter has since replaced this transport for Fabini.
 
 Bounded anonymous reads from the same VPS returned HTTP 429 with `Retry-After: 60` through the existing Python client, compatible headers, the public Shopify product Ajax endpoint and an explicit HTTP/1.1 ALPN variant. Requests observed the server's waiting interval. System curl with HTTP/2 and the same identifying User-Agent returned HTTP 200; the candidate worker then extracted the exact linked offer in CZK. This establishes client-sensitive access, not the exact upstream bot/rate-limit rule. No browser, account, cookies, proxy, workstation relay or immediate retry was added.
 

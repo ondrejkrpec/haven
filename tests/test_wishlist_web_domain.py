@@ -85,7 +85,7 @@ class WebDomainTests(unittest.TestCase):
         args, request_id = {"url": "https://www.momenti.cz/second/"}, uuid4().hex
         refused = self.call("add", args | {"initial": None}, request_id)
         self.assertEqual((refused["code"], refused["committed"]), ("price_required", False))
-        for bad in (self.previewed() | {"adapter": "fabini-jsonld-v1"}, self.previewed("0.00"), {"adapter": None},
+        for bad in (self.previewed() | {"adapter": "shopify-storefront-v1"}, self.previewed("0.00"), {"adapter": None},
                     {"adapter": "momenti-microdata-v1", "result": {"status": "failed", "reason": "network_failed",
                                                                  "http_status": None, "retry_after": 0}}):
             self.assertEqual(self.call("add", args | {"initial": bad})["code"], "invalid_request")

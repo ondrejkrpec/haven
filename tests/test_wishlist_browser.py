@@ -101,9 +101,9 @@ class ContractTests(unittest.TestCase):
     def test_connect_authority_is_not_a_general_proxy(self):
         valid = b"CONNECT www.alza.cz:443 HTTP/1.1\r\nHost: www.alza.cz:443\r\n\r\n"
         self.assertEqual(authority(valid), "www.alza.cz")
-        for host in ("vilgain.cz", VILGAIN_VERIFICATION_HOST, "roborock.cz", "www.fabini.cz"):
+        for host in ("vilgain.cz", VILGAIN_VERIFICATION_HOST):
             self.assertEqual(authority(valid.replace(b"www.alza.cz", host.encode())), host)
-        for raw in (valid.replace(b"www.alza.cz", b"127.0.0.1"), valid.replace(b":443", b":80"),
+        for raw in (valid.replace(b"www.alza.cz", b"127.0.0.1"), valid.replace(b"www.alza.cz", b"roborock.cz"), valid.replace(b":443", b":80"),
                     valid.replace(b"Host: www.alza.cz:443", b"Host: other.example:443"),
                     valid.replace(b"CONNECT", b"GET"), valid + b"x" * 8192,
                     b"CONNECT www.alza.cz:443 HTTP/1.1\r\nHost: www.alza.cz:443\r\nHost: www.alza.cz:443\r\n\r\n"):
@@ -123,23 +123,6 @@ class ContractTests(unittest.TestCase):
         validate_browser_result(result, command)
         with self.assertRaises(ValueError):
             validate_browser_result(result | {"variant_url": "https://vilgain.cz/other/small-10001"}, command)
-
-
-    def test_roborock_browser_accepts_only_products_or_a_catalog_query(self):
-        url = "https://roborock.cz/products/synthetic"
-        command = {"protocol_version": 1, "operation": "browser.preview", "url": url}
-        self.assertEqual(validate_admission(command), "roborock.cz")
-        self.assertEqual(validate_admission(command | {"url": url + "?variant=1001"}), "roborock.cz")
-        for product_url in (url + "?checkout=true", url.replace(".cz", ".com"), "https://roborock.cz/cart"):
-            with self.assertRaises(ValueError):
-                validate_admission(command | {"url": product_url})
-        catalog = {"protocol_version": 1, "operation": "browser.catalog", "shop": "roborock.cz", "query": "1234567890128"}
-        self.assertEqual(validate_admission(catalog), "roborock.cz")
-        with self.assertRaises(ValueError):
-            validate_admission(catalog | {"query": "https://other.invalid"})
-        validate_browser_result({"http_status": 200, "retry_after": 0, "urls": [url]}, catalog)
-        with self.assertRaises(ValueError):
-            validate_browser_result({"http_status": 200, "retry_after": 0, "urls": ["https://other.invalid"]}, catalog)
 
 
 class AlzaStockTests(unittest.IsolatedAsyncioTestCase):
@@ -167,122 +150,6 @@ class AlzaStockTests(unittest.IsolatedAsyncioTestCase):
         page = Mock(goto=AsyncMock(return_value=Mock(status=429, headers={"retry-after": "120"})))
         self.assertEqual(await browser_module.read_alza_stock(page, URL),
                          {"http_status": 429, "retry_after": 120, "availability": "unknown"})
-
-
-class RoborockBrowserTests(unittest.IsolatedAsyncioTestCase):
-    async def test_shop_retry_after_is_returned_without_reading_the_body(self):
-        url = "https://roborock.cz/products/synthetic"
-        page = AsyncMock()
-        response = page.goto.return_value
-        response.status, response.url, response.headers = 429, url, {"retry-after": "120"}
-        result = await browser_module.read_shopify(page, "roborock.cz", url, preview=True, catalog=False)
-        self.assertEqual((result["status"], result["http_status"], result["retry_after"]), ("blocked", 429, 120))
-        response.body.assert_not_awaited()
-
-
-class FabiniBrowserTests(unittest.IsolatedAsyncioTestCase):
-    host = "www.fabini.cz"
-    base = "https://www.fabini.cz/products/synthetic"
-    variant = base + "?variant=1001"
-
-    def test_browser_binds_catalog_and_collection_to_the_shop_and_url(self):
-        command = admission()
-        command["url"] = self.variant
-        command["job"].update(adapter="fabini-jsonld-v1", url_sha256=hashlib.sha256(self.variant.encode()).hexdigest())
-        self.assertEqual(validate_admission(command), self.host)
-        for url in (self.base + "?variant=1002", self.variant.replace(self.host, "roborock.cz")):
-            with self.assertRaises(ValueError):
-                validate_admission(command | {"url": url})
-        command["job"]["adapter"] = "roborock-cz-shopify-v1"
-        with self.assertRaises(ValueError):
-            validate_admission(command)
-        preview = {"protocol_version": 1, "operation": "browser.preview"}
-        self.assertEqual(validate_admission(preview | {"url": self.variant + "&utm_source=sale"}), self.host)
-        for suffix in ("?cart=1", "?variant=1001&variant=1002", "?variant=invalid"):
-            with self.assertRaises(ValueError):
-                validate_admission(preview | {"url": self.base + suffix})
-        catalog = {"protocol_version": 1, "operation": "browser.catalog", "shop": self.host, "query": "Synthetic"}
-        self.assertEqual(validate_admission(catalog), self.host)
-        with self.assertRaises(ValueError):
-            validate_admission(catalog | {"shop": "other.invalid"})
-        with self.assertRaises(ValueError):
-            validate_browser_result({"http_status": 200, "retry_after": 0,
-                                     "urls": [self.variant.replace(self.host, "roborock.cz")]}, catalog)
-
-    async def test_preview_and_collection_require_the_same_single_variant_and_public_price(self):
-        page = AsyncMock()
-        response = page.goto.return_value
-        response.status, response.headers = 200, {"content-type": "text/html"}
-        record = product(url=self.variant) | {"url": self.base, "gtin13": "1234567890128"}
-
-        async def read(url, records, preview=False):
-            response.url = url
-            response.body.return_value = (f'<link rel="canonical" href="{self.base}">' +
-                                          '<script type="application/ld+json">' + json.dumps(records) + '</script>').encode()
-            return await browser_module.read_shopify(page, self.host, url, preview=preview, catalog=False)
-
-        preview = await read(self.base, record, True)
-        self.assertEqual(preview["variant_url"], self.variant)
-        self.assertEqual(preview["offer"]["price"], "249.90")
-        self.assertIn("gtin", preview)
-        validate_browser_result(preview, {"operation": "browser.preview", "url": self.base})
-        for url in (self.base, self.variant):
-            result = await read(url, record)
-            self.assertEqual(result["offer"], preview["offer"])
-            self.assertNotIn("variant_url", result)
-        other = product(url=self.base + "?variant=1002") | {"url": self.base}
-        for url, records in ((self.base, [record, other]), (self.variant, other),
-                             (self.variant, product(url=self.variant, price="0.00")),
-                             (self.variant, product(url=self.variant, validForMemberTier="club"))):
-            self.assertEqual((await read(url, records))["reason"], "offer_unverified")
-
-    async def test_discovery_serializes_both_catalogs_on_the_single_browser(self):
-        from scripts.wishlist_product_preview import PreviewServer
-        active = False
-
-        async def catalog(endpoint, command, **kwargs):
-            nonlocal active
-            self.assertFalse(active)
-            active = True
-            await asyncio.sleep(0)
-            active = False
-            return {"http_status": 200, "retry_after": 0, "urls": ["https://" + command["shop"] + "/products/test"]}
-
-        server = PreviewServer("/tmp/synthetic.sock", ingress_uid=1000, fabini_browser={}, roborock_browser={})
-        shops = (self.host, "roborock.cz")
-        with patch("scripts.wishlist_product_preview.socket_request", side_effect=catalog):
-            results = await asyncio.gather(*(server.search_catalog(shop, "synthetic") for shop in shops))
-        self.assertEqual(results, [["https://" + shop + "/products/test"] for shop in shops])
-
-    async def test_browser_rate_limit_is_shared_by_shop_without_a_second_transport(self):
-        from scripts.wishlist_collector import collect
-        from scripts.wishlist_product_preview import PreviewServer
-        page = AsyncMock()
-        response = page.goto.return_value
-        response.status, response.url, response.headers = 429, self.variant, {"retry-after": "120"}
-        blocked = await browser_module.read_shopify(page, self.host, self.variant, preview=False, catalog=False)
-        response.body.assert_not_awaited()
-        self.assertEqual((blocked["reason"], blocked["retry_after"]), ("source_http_429", 120))
-        endpoint = {"socket": "/tmp/synthetic-browser.sock", "service_uid": 2001}
-        direct = AsyncMock()
-        server = PreviewServer("/tmp/synthetic.sock", ingress_uid=1000, fetcher=direct, fabini_browser=endpoint)
-        command = {"protocol_version": 1, "operation": "web.preview", "request_id": "1" * 32,
-                   "arguments": {"url": self.variant}}
-        with patch("scripts.wishlist_product_preview.socket_request", return_value=blocked) as read:
-            for _ in range(2):
-                self.assertEqual((await server.respond(command))["data"]["status"], "retry_later")
-            read.assert_awaited_once_with(endpoint, {"protocol_version": 1, "operation": "browser.preview",
-                                                    "url": self.variant}, timeout=10)
-        self.assertTrue(server.reserve_host("roborock.cz"))
-        job = admission()["job"] | {"adapter": "fabini-jsonld-v1",
-                                    "url_sha256": hashlib.sha256(self.variant.encode()).hexdigest()}
-        replies = [{"code": "ok", "job": job, "url": self.variant}, blocked, {"code": "ok"}]
-        with patch("scripts.wishlist_collector.request", side_effect=replies) as send:
-            await collect({"fabini_browser": endpoint}, maximum=1, fetcher=direct)
-            self.assertEqual(send.await_args_list[1].args, (endpoint, {"protocol_version": 1, "operation": "browser.fetch",
-                                                                      "url": self.variant, "job": job}))
-            self.assertEqual(send.await_args_list[2].args[1]["result"], blocked)
-        direct.assert_not_awaited()
 
 
 class EgressTests(unittest.IsolatedAsyncioTestCase):

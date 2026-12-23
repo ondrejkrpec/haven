@@ -11,7 +11,7 @@ RuntimeDirectory=haven-wishlist-preview
 RuntimeDirectoryMode=0750
 Environment=PYTHONPATH=/opt/haven-wishlist:/opt/haven-wishlist/vendor
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/haven-wishlist/native/venv/bin/python -B -m scripts.wishlist_product_preview --socket /run/haven-wishlist-preview/request.sock --client-uid {{ haven_web_client_uid }} --language-uid {{ haven_web_language_uid }}{{ ' --alza-history' if haven_web_alza_history_enabled | default(false) | bool else '' }}{{ ' --vilgain-browser-uid ' ~ haven_web_product_browser_uid if haven_wishlist_vilgain_browser_enabled | default(false) | bool else '' }}{{ ' --fabini-browser-uid ' ~ haven_web_product_browser_uid if haven_wishlist_fabini_browser_enabled | default(false) | bool else '' }}{{ ' --roborock-browser-uid ' ~ haven_web_product_browser_uid if haven_wishlist_roborock_browser_enabled | default(false) | bool else '' }}{{ ' --alza-stock-browser-uid ' ~ haven_web_product_browser_uid if haven_wishlist_alza_stock_browser_enabled | default(false) | bool else '' }}
+ExecStart=/opt/haven-wishlist/native/venv/bin/python -B -m scripts.wishlist_product_preview --socket /run/haven-wishlist-preview/request.sock --client-uid {{ haven_web_client_uid }} --language-uid {{ haven_web_language_uid }}{{ ' --alza-history' if haven_web_alza_history_enabled | default(false) | bool else '' }}{{ ' --vilgain-browser-uid ' ~ haven_web_product_browser_uid if haven_wishlist_vilgain_browser_enabled | default(false) | bool else '' }}{{ ' --alza-stock-browser-uid ' ~ haven_web_product_browser_uid if haven_wishlist_alza_stock_browser_enabled | default(false) | bool else '' }}
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=10

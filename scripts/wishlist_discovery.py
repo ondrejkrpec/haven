@@ -5,13 +5,11 @@ import json
 import re
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
-from scripts.wishlist_extract import Document, HTML_PRODUCT_PATH, POTTEN_PRODUCT_PATH, ROBOROCK_PRODUCT_PATH, identity, visible_nodes
-from scripts.wishlist_media import DATART, FABINI, FLAMARO, POTTEN, ROBOROCK
-from scripts.wishlist_protocol import decode
+from scripts.wishlist_extract import Document, HTML_PRODUCT_PATH, POTTEN_PRODUCT_PATH, SHOPIFY_PRODUCT_PATH, identity, visible_nodes
+from scripts.wishlist_media import DATART, FLAMARO, POTTEN, SHOPIFY
 
 KULINA = "www.kulina.cz"
 SHOPTET = frozenset({"www.momenti.cz", "www.ifantazie.cz"})
-SHOPIFY = frozenset({FABINI, ROBOROCK})
 CATALOGS = SHOPTET | SHOPIFY | {DATART, FLAMARO, KULINA, POTTEN}
 CATALOG_QUERY = re.compile(r"[^\W_][\w -]{1,95}", re.UNICODE)
 MAX_RESULTS = 3
@@ -33,7 +31,7 @@ def product_link(shop, value):
             pattern = POTTEN_PRODUCT_PATH if shop == POTTEN else HTML_PRODUCT_PATH
             return f"https://{shop}{path}" if not query and pattern.fullmatch(path) else None
         path = parsed.path.rstrip("/")
-        if shop == ROBOROCK and (product := ROBOROCK_PRODUCT_PATH.fullmatch(path)):
+        if shop in SHOPIFY and (product := SHOPIFY_PRODUCT_PATH.fullmatch(path)):
             path = product[1]
         if not re.fullmatch(r"/(?:products/)?[a-z0-9][a-z0-9-]*", path):
             return None
@@ -100,32 +98,19 @@ def flamaro_links(page, query):
 
 
 def links(shop, body, query=None):
-    if shop in SHOPTET or shop in (DATART, FLAMARO, POTTEN):
-        page = Document()
-        page.feed(body.decode("utf-8-sig"))
-        page.close()
-        if shop == DATART:
-            found = datart_links(page, query)
-        elif shop == FLAMARO:
-            found = flamaro_links(page, query)
-        elif shop == POTTEN:
-            found = potten_links(page, query)
-        else:
-            found = (node.attrs.get("href") for node in page.nodes if node.tag == "a"
-                     and node.attrs.get("data-micro") == "url" and "name" in (node.attrs.get("class") or "").split())
+    page = Document()
+    page.feed(body.decode("utf-8-sig"))
+    page.close()
+    if shop == DATART:
+        found = datart_links(page, query)
+    elif shop == FLAMARO:
+        found = flamaro_links(page, query)
+    elif shop == POTTEN:
+        found = potten_links(page, query)
     else:
-        products = decode(body, limit=MAX_BYTES)["resources"]["results"]["products"]
-        if not isinstance(products, list) or len(products) > MAX_RESULTS:
-            raise ValueError("catalog_products")
-        found = (product.get("url") for product in products if isinstance(product, dict))
+        found = (node.attrs.get("href") for node in page.nodes if node.tag == "a"
+                 and node.attrs.get("data-micro") == "url" and "name" in (node.attrs.get("class") or "").split())
     return list(dict.fromkeys(url for value in found if (url := product_link(shop, value))))[:MAX_RESULTS]
-
-
-def shopify_search_path(query):
-    if not isinstance(query, str) or not CATALOG_QUERY.fullmatch(query):
-        raise ValueError("catalog_query")
-    return "/search/suggest.json?" + urlencode({"q": query, "resources[type]": "product",
-                                               "resources[limit]": MAX_RESULTS})
 
 
 def catalog(shop, query):
@@ -137,6 +122,10 @@ def catalog(shop, query):
         return result
     if shop == KULINA:
         return search_kulina_catalog(query)
+    if shop in SHOPIFY:
+        from scripts.wishlist_shopify import search
+
+        return search(shop, query)
     if shop == DATART:
         path = "/vyhledavani?" + urlencode({"q": query})
         media = "text/html"
@@ -146,12 +135,9 @@ def catalog(shop, query):
     elif shop == POTTEN:
         path = "/search?" + urlencode({"s": query})
         media = "text/html"
-    elif shop in SHOPTET:
+    else:
         path = "/vyhledavani/?" + urlencode({"string": query})
         media = "text/html"
-    else:
-        path = shopify_search_path(query)
-        media = "application/json"
     try:
         client = connection(shop)
         try:

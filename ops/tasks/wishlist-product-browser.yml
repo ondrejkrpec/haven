@@ -58,12 +58,10 @@
   vars:
     browser_endpoint: {socket: "{{ haven_product_browser_config.socket }}", service_uid: "{{ haven_web_product_browser_uid | int }}"}
     vilgain: "{{ {'vilgain_browser': browser_endpoint} if haven_wishlist_vilgain_browser_enabled | default(false) | bool else {} }}"
-    fabini: "{{ {'fabini_browser': browser_endpoint} if haven_wishlist_fabini_browser_enabled | default(false) | bool else {} }}"
-    roborock: "{{ {'roborock_browser': browser_endpoint} if haven_wishlist_roborock_browser_enabled | default(false) | bool else {} }}"
     alza_stock: "{{ {'alza_stock_browser': browser_endpoint} if haven_wishlist_alza_stock_browser_enabled | default(false) | bool else {} }}"
   ansible.builtin.copy:
-    content: "{{ haven_product_collector_config | dict2items | rejectattr('key', 'equalto', 'alza_stock_browser')
-      | items2dict | combine(vilgain, roborock, fabini, alza_stock) | to_json }}"
+    content: "{{ haven_product_collector_config | dict2items | rejectattr('key', 'in', ['alza_stock_browser', 'fabini_browser', 'roborock_browser'])
+      | items2dict | combine(vilgain, alza_stock) | to_json }}"
     dest: /etc/haven-wishlist-collector/config.json
     owner: root
     group: haven-wishlist-collection

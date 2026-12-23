@@ -1,6 +1,7 @@
 """The HTTP/2 transport keeps the bounded worker's trust boundaries."""
 
 from contextlib import contextmanager
+from html import escape
 import os
 from pathlib import Path
 import socket
@@ -9,18 +10,24 @@ import unittest
 from unittest.mock import patch
 
 from scripts import wishlist_fetch as fetch
-from tests.test_wishlist_extract import page, product
-from tests.test_wishlist_fetch import kulina_feed, kulina_item
+from tests.test_wishlist_fetch import kulina_feed, kulina_item, shoptet_page
 
-URL = "https://www.fabini.cz/products/synthetic?variant=two"
-ADAPTER = "fabini-jsonld-v1"
+HOST = "www.momenti.cz"
+URL = f"https://{HOST}/synthetic/?variant=two"
+ADAPTER = "momenti-microdata-v1"
 VERSION = b"curl 8.18.0 (linux) libcurl/8.18.0\nFeatures: SSL HTTP2 IPv6\n"
 PUBLIC = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("8.8.8.8", 443))
-HTML = page(product(url=URL)).encode()
+HTML = shoptet_page(URL)
 RESOLVE = fetch.resolve
 
 
 class CurlTests(unittest.TestCase):
+    def setUp(self):
+        # The transport is shared; one shop without its own fallback keeps these cases about curl itself.
+        hosts = patch.object(fetch, "CURL_HOSTS", fetch.CURL_HOSTS | {HOST})
+        hosts.start()
+        self.addCleanup(hosts.stop)
+
     @contextmanager
     def responses(self, *rows, version=VERSION):
         pending, calls = list(rows), []
@@ -47,7 +54,7 @@ class CurlTests(unittest.TestCase):
         argv, options = calls[1]
         self.assertEqual(argv[:2], ["/usr/bin/curl", "--disable"])
         self.assertIn("--http2", argv)
-        self.assertEqual(argv[argv.index("--resolve") + 1], "www.fabini.cz:443:8.8.8.8")
+        self.assertEqual(argv[argv.index("--resolve") + 1], HOST + ":443:8.8.8.8")
         self.assertEqual(argv[argv.index("--proxy") + 1], "")
         self.assertEqual(argv[argv.index("--proto") + 1], "=https")
         self.assertEqual(argv[argv.index("--max-filesize") + 1], str(fetch.MAX_BYTES))
@@ -117,18 +124,18 @@ class CurlTests(unittest.TestCase):
 
     def test_config_cannot_add_urls_and_ipv6_is_pinned(self):
         url = URL + '&literal={one,two}&quote="value"'
-        html = page(product(url=url)).encode()
+        html = shoptet_page(escape(url, quote=True))
         address = (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("2606:4700:4700::1111", 443, 0, 0))
         with self.responses((200, b"Content-Type: text/html\r\n", html, 0)) as calls, \
                 patch.object(fetch, "resolve", return_value=address):
             self.assertEqual(fetch.fetch(url, ADAPTER)["status"], "ok")
         argv, options = calls[1]
-        self.assertEqual(argv[argv.index("--resolve") + 1], "www.fabini.cz:443:[2606:4700:4700::1111]")
+        self.assertEqual(argv[argv.index("--resolve") + 1], HOST + ":443:[2606:4700:4700::1111]")
         self.assertEqual(options["input"].count(b"\n"), 1)
         self.assertIn(b'quote=\\"value\\"', options["input"])
         for endpoint in (("127.0.0.1", 443), ("::ffff:8.8.8.8", 443), ("8.8.8.8", 80)):
             with self.subTest(endpoint=endpoint), self.assertRaises(fetch.FetchError):
-                fetch.CurlConnection("www.fabini.cz", endpoint)
+                fetch.CurlConnection(HOST, endpoint)
 
 
 if __name__ == "__main__":
