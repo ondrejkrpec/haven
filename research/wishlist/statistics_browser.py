@@ -278,7 +278,8 @@ def check_usual_price(context, origin, root, output, audit, errors):
         expect(rows["settled"].locator(".product-price")).to_have_text(re.compile(r"^\s*2\s209\sKč\s*$"))
         expect(rows["dearer"].locator(".price-change.rise")).to_have_text(re.compile("40 % nad obvyklou"))
         expect(rows["soldout"].locator(".price-change")).to_have_count(0)
-        expect(rows["soldout"].locator(".product-price")).to_have_text(re.compile(r"^\s*Vyprodáno\s*$"))
+        expect(rows["soldout"].locator(".price.is-stale")).to_have_text(re.compile(r"^\d+\sKč$"))
+        expect(rows["soldout"].locator(".product-price .subtext")).to_have_text("Vyprodáno")
         expect(rows["soldout"].locator(".stock")).to_have_count(0)
         expect(rows["new"].locator(".price-change.drop")).to_have_text(re.compile(r"Sleva 25 % z 600"))
         page.locator('[data-event="rise"]').click()
@@ -1091,8 +1092,8 @@ def main():
                     expect(page.locator(".detail-quote")).to_contain_text("640")
                     page.keyboard.press("Escape")
                     expect(page.locator("#visible-count")).to_have_text("5")
-                    expect(page.locator(".product-row", has_text="Vlastní název položky").locator(".product-price")).to_have_text(
-                        re.compile(r"^\s*Vyprodáno\s*$"))
+                    expect(page.locator(".product-row", has_text="Vlastní název položky").locator(".product-price .subtext")).to_have_text("Vyprodáno")
+                    expect(page.locator(".product-row", has_text="Vlastní název položky").locator(".price")).to_have_count(0)
                     expect(page.locator(".product-row", has_text="Rozpoznaný testovací produkt").locator(".price-change")).to_have_text(
                         re.compile(r"Sleva 20 % z 800"))
                     page.locator("#add-button").click()
