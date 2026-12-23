@@ -915,6 +915,41 @@ class WebDomainTests(unittest.TestCase):
         history = self.call("history", {"entry_id": entry["entry_id"]})["data"]["history"]
         self.assertEqual([row["cents"] for row in history], [100000, 75000, 75000, 75000])
 
+    def test_sold_out_price_is_kept_but_never_an_achievable_reference(self):
+        entry = self.add()
+        self.observe("100.00")
+        self.now += timedelta(days=1)
+        self.observe("20.00", "out_of_stock")
+        sold_out = self.get(entry)["stats90"]
+        self.assertIsNone(sold_out["current"])
+        self.assertEqual((sold_out["minimum"], sold_out["usual"], sold_out["usual_days"]), (10000, 10000, 1))
+        self.change("set_price_watch", self.get(entry), target_cents=10000)
+        self.now += timedelta(days=1)
+        self.observe("100.00")
+        current = self.get(entry)["stats90"]
+        self.assertEqual((current["minimum"], current["usual"], current["usual_days"]), (10000, 10000, 2))
+        self.assertEqual(current["price_change"]["delta"], 0)
+        # Existing purchase references keep the documented mean of all prices.
+        self.assertEqual((current["average"], current["measured_days"]), (7333, 3))
+        self.assertEqual(self.call("notifications", {})["data"]["alerts"][0]["previous_price_cents"], 10000)
+        history = self.call("history", {"entry_id": entry["entry_id"]})["data"]["history"]
+        self.assertEqual([(row["cents"], row.get("unavailable", False)) for row in history],
+                         [(10000, False), (2000, True), (10000, False)])
+
+    def test_usual_price_is_a_daily_median_for_each_displayed_offer(self):
+        entry = self.add()
+        for price in ("200.00", "200.00", "150.01", "150.00"):
+            self.observe(price)
+            self.now += timedelta(days=1)
+        stats = self.get(entry)["stats90"]
+        self.assertEqual((stats["usual"], stats["usual_days"]), (17501, 4))
+        self.assertTrue(self.change("add_offer", self.get(entry), url="https://www.ifantazie.cz/synthetic/",
+                                    same_variant=True)["committed"])
+        self.observe("100.00")
+        offer = self.get(entry)["overview_offer"]
+        self.assertFalse(offer["primary"])
+        self.assertEqual((offer["usual_price_cents"], offer["usual_days"]), (10000, 1))
+
     def test_new_telegram_links_default_to_once_without_purpose_question(self):
         event = {"bot_id": BOT, "user_id": OWNER, "chat_id": OWNER, "chat_type": "private", "is_bot": False,
                  "edited": False, "message_id": "1", "text": "https://shop.example.com/item"}

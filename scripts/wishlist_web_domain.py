@@ -10,13 +10,14 @@ import hmac
 import json
 import re
 import sqlite3
+from statistics import median
 from uuid import uuid4
 
 from scripts import wishlist_alza_history as alza_history, wishlist_price_watch as price_watch
 from scripts import wishlist_offer_search as offer_search
 from scripts.wishlist_collection import ADAPTERS
 from scripts.wishlist_contract import CATEGORIES, COMMAND_VALIDATOR
-from scripts.wishlist_domain import canonical, digest, instant, source_host, stamp
+from scripts.wishlist_domain import UNAVAILABLE_STOCK, canonical, digest, instant, source_host, stamp
 from scripts.wishlist_money import cents
 from scripts.wishlist_socket import PeerServer
 
@@ -187,13 +188,36 @@ def activate(domain):
 def imported_prices(domain, db, entry):
     if entry["shop_host"] != alza_history.SHOP:
         return []
-    return alza_history.backfilled_prices(db, entry["offer_id"], domain.zone)
+    return [{**row, "availability": "unknown"}
+            for row in alza_history.backfilled_prices(db, entry["offer_id"], domain.zone)]
+
+
+def buyable(row):
+    """A price published with verified unavailable stock was not a buying opportunity."""
+    return row["availability"] not in UNAVAILABLE_STOCK
+
+
+def price_point(row):
+    return {"at": row["observed_at"], "cents": cents(row["price"]), **({} if buyable(row) else {"unavailable": True})}
+
+
+def daily_prices(domain, rows):
+    days = {}
+    for row in rows:
+        day = instant(row["observed_at"]).astimezone(domain.zone).date().isoformat()
+        total, count = days.get(day, (0, 0))
+        days[day] = (total + cents(row["price"]), count + 1)
+    return [Decimal(total) / count for total, count in days.values()]
+
+
+def rounded(value):
+    return int(value.quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
 def stats(domain, db, entry, at, *, include_change=False):
     first = at.astimezone(domain.zone).date() - timedelta(days=89)
     cutoff = stamp(datetime.combine(first, time(), domain.zone))
-    rows = db.execute("""SELECT price, observed_at FROM observations
+    rows = db.execute("""SELECT price, observed_at, availability FROM observations
         WHERE offer_id=? AND observed_at>=? AND observed_at<=? AND valid_price(price,currency) ORDER BY observed_at, sequence LIMIT 20001""",
                       (entry["offer_id"], cutoff, stamp(at))).fetchall()
     if len(rows) > 20000:
@@ -202,31 +226,33 @@ def stats(domain, db, entry, at, *, include_change=False):
     if imported:
         rows = sorted([*rows, *(row for row in imported if cutoff <= row["observed_at"] <= stamp(at))],
                       key=lambda row: row["observed_at"])
-    days = {}
+    days = daily_prices(domain, rows)
+    # The mean keeps every price because saved purchase references use it.
+    # Buying guidance only uses prices that were not verified as sold out.
+    rows = [row for row in rows if buyable(row)]
+    buyable_days = daily_prices(domain, rows)
     minimum = None
     price_change = None
     previous = None
     for row in rows:
         price = cents(row["price"])
-        day = instant(row["observed_at"]).astimezone(domain.zone).date().isoformat()
-        total, count = days.get(day, (0, 0))
-        days[day] = (total + price, count + 1)
         minimum = price if minimum is None else min(minimum, price)
         if include_change and previous is not None and price != previous:
             price_change = {"at": row["observed_at"], "delta": price - previous}
         previous = price
-    average = (int((sum(Decimal(total) / count for total, count in days.values()) / len(days))
-                   .quantize(Decimal(1), rounding=ROUND_HALF_UP)) if days else None)
+    average = rounded(sum(days) / len(days)) if days else None
     current = entry.get("current_price_cents")
     saving = average - current if average is not None and current is not None else None
     result = {"average": average, "minimum": minimum, "current": current, "saving": saving,
             "percentage": saving / average * 100 if saving is not None and average else None,
-            "measured_days": len(days)}
+            "measured_days": len(days),
+            "usual": rounded(median(buyable_days)) if buyable_days else None, "usual_days": len(buyable_days)}
     if include_change and rows and current is not None:
         # A price immediately preceding the window can establish its first transition.
         if price_change is None:
             older = db.execute("""SELECT price, observed_at FROM observations WHERE offer_id=? AND observed_at<? AND valid_price(price,currency)
-                ORDER BY observed_at DESC, sequence DESC LIMIT 1""", (entry["offer_id"], cutoff)).fetchone()
+                AND availability NOT IN (?,?) ORDER BY observed_at DESC, sequence DESC LIMIT 1""",
+                               (entry["offer_id"], cutoff, *UNAVAILABLE_STOCK)).fetchone()
             preceding = [row for row in imported if row["observed_at"] < cutoff]
             if older:
                 preceding.append(older)
@@ -354,7 +380,9 @@ class WebApplication:
             summary["url"] = chosen["url"]
             source = {"offer_id": chosen["id"], "shop_host": source_host(chosen["url"]),
                       "current_price_cents": chosen["current_price_cents"]}
-            summary["price_change"] = stats(self.domain, db, source, self.domain.clock(), include_change=True).get("price_change")
+            measured = stats(self.domain, db, source, self.domain.clock(), include_change=True)
+            summary.update(price_change=measured.get("price_change"),
+                           usual_price_cents=measured["usual"], usual_days=measured["usual_days"])
             stock = db.execute("SELECT value FROM metadata WHERE key=?",
                                ("collection_availability:" + chosen["id"],)).fetchone()
             if stock:
@@ -397,11 +425,11 @@ class WebApplication:
         valid = "AND valid_price(price,currency)" if kind == "history" else ""
         rows = db.execute(f"SELECT * FROM {table} WHERE {field}=? AND sequence>? AND sequence<=? {valid} ORDER BY sequence LIMIT 129",
                           (value, after, ceiling)).fetchall()
-        data = ([{"at": row["observed_at"], "cents": cents(row["price"])}
+        data = ([price_point(row)
                  for row in imported_prices(self.domain, db, source)] if kind == "history" and "cursor" not in args else [])
         for row in rows[:128]:
             if kind == "history":
-                data.append({"at": row["observed_at"], "cents": cents(row["price"])})
+                data.append(price_point(row))
             else:
                 data.append({"id": row["sequence"], "unitCents": row["unit_price"], "quantity": row["quantity"],
                              "date": row["purchase_date"] or instant(row["purchased_at"]).astimezone(self.domain.zone).date().isoformat(),

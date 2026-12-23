@@ -231,6 +231,72 @@ def check_offer_choice(context, origin, root, output, audit, errors):
             domain.close()
 
 
+def check_usual_price(context, origin, root, output, audit, errors):
+    """A lasting discount stays visible, and an established price is not called a discount."""
+    now = datetime.now(timezone.utc) - timedelta(days=30, hours=1)
+    domain = Wishlist(root / "usual.sqlite3", bot_id="200001", owner_id="100001", web_enabled=True, clock=lambda: now)
+    application, collection = WebApplication(domain), Collection(domain)
+    page = context.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    # The longer name covers the narrow price column.
+    series = {"lasting": ("Vitamin D3 v olivovém oleji 90 kapslí", lambda day: "239.00" if day < 20 else "191.00"),
+              "settled": ("Toustovač se sendvičovými deskami", lambda day: "2599.00" if day < 10 else "2209.00"),
+              "dearer": ("Multivitamín 60 tablet", lambda day: "299.00" if day < 28 else "419.00"),
+              "soldout": ("Kreatin 300 g", lambda day: "100.00" if day % 3 else ("20.00", "out_of_stock")),
+              "new": ("Ovesná kaše", lambda day: None if day < 26 else "499.00" if day < 29 else "450.00")}
+    shops = dict(zip(series, ("www.momenti.cz", "www.fabini.cz", "www.kulina.cz", "www.datart.cz", "www.flamaro.cz"), strict=True))
+    items = {}
+    try:
+        for day in range(31):
+            for key, (label, price) in series.items():
+                value = price(day)
+                if value is None:
+                    continue
+                if key not in items:
+                    items[key] = application.handle({
+                        "protocol_version": 1, "operation": "web.add", "request_id": uuid4().hex,
+                        "arguments": {"url": f"https://{shops[key]}/synthetic-{key}/", "details": {
+                            "label": label, "category": "home", "purchase_mode": "recurring"}}})["entry_id"]
+                observe(collection, *(value if isinstance(value, tuple) else (value,)))
+            now += timedelta(days=1)
+        now -= timedelta(days=1)
+        page.route("**/api/command", lambda route: route.fulfill(json=application.handle(route.request.post_data_json)))
+        page.goto(origin + "/wishlist/")
+        rows = {key: page.locator(".product-row", has_text=label) for key, (label, _) in series.items()}
+        expect(rows["lasting"].locator(".price-change.drop")).to_have_text(re.compile("20 % pod obvyklou"))
+        expect(rows["settled"].locator(".price-change")).to_have_count(0)
+        expect(rows["dearer"].locator(".price-change.rise")).to_have_text(re.compile("40 % nad obvyklou"))
+        expect(rows["soldout"].locator(".price-change")).to_have_count(0)
+        expect(rows["new"].locator(".price-change.drop")).to_contain_text("49 Kč")
+        page.locator('[data-event="rise"]').click()
+        expect(rows["dearer"].locator(".price-change.rise")).to_contain_text("120 Kč")
+        page.locator('[data-event="rise"]').click()
+        for width, height in ((1440, 900), (390, 844), (320, 760)):
+            page.set_viewport_size({"width": width, "height": height})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.screenshot(path=str(output / f"wishlist-usual-{width}.png"), animations="disabled")
+            audit(f"usual-{width}", page)
+        details = {"lasting": ("20 % pod obvyklou cenou 239", "Obvyklá cena za 90 dní 239"),
+                   "settled": (None, "Obvyklá cena za 90 dní 2 209"),
+                   "new": ("Zlevnilo o 49", "Obvyklou cenu určíme po 14 dnech")}
+        for key, (signal, reference) in details.items():
+            page.goto(origin + "/wishlist/items/" + items[key])
+            expect(page.locator(".detail-reference")).to_contain_text(reference)
+            if signal:
+                expect(page.locator(".detail-quote .price-change").first).to_contain_text(signal)
+            else:
+                expect(page.locator(".detail-quote .price-change")).to_have_count(0)
+            page.screenshot(path=str(output / f"wishlist-usual-{key}.png"), animations="disabled")
+        page.goto(origin + "/wishlist/items/" + items["soldout"])
+        expect(page.locator(".history-stats")).to_contain_text("100")
+        page.locator("#daily-summary").click()
+        expect(page.locator(".daily-table .subtext").first).to_contain_text("vyprodáno")
+        assert "20 Kč" not in page.locator(".history-stats").inner_text().replace("\u00a0", " ")
+    finally:
+        page.close()
+        domain.close()
+
+
 def fixture(path):
     domain = Wishlist(path, bot_id="200001", owner_id="100001", web_enabled=True)
     application = WebApplication(domain)
@@ -446,6 +512,7 @@ def main():
                         a11y[name] = report
 
                     check_offer_choice(context, shared["origin"], root, args.output, audit, errors)
+                    check_usual_price(context, shared["origin"], root, args.output, audit, errors)
                     page.clock.install()
                     page.add_init_script("""(() => {
                         const request = window.fetch;

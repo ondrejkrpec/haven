@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createEntry, priceStats, priceHistory, offerComparison, offerGroups, comparison, parseMoney, endOfDay, recordPurchase,
+import {createEntry, priceStats, priceHistory, offerComparison, offerGroups, buyablePrices, parseMoney, endOfDay, recordPurchase,
   correctPurchase, voidPurchase, removeEntry, restoreEntry, resumeNotifications,
   remainingDays, visibleEntries, updateEntry, purchaseStatistics, statisticsPeriod,
   shiftStatisticsDate, money, signals, overviewSignals} from '../web/wishlist/model.mjs';
@@ -72,7 +72,6 @@ test('first observed price immediately establishes the average and minimum', () 
   const e = entry(); e.collection='ok'; e.observations.push({at:now,cents:80000});
   const stats = priceStats(e,now);
   assert.equal(stats.average,80000); assert.equal(stats.minimum,80000); assert.equal(stats.saving,0);
-  assert.equal(comparison(stats),'Na průměru');
 });
 test('calendar days have equal weight and missing dates add no invented price', () => {
   const e = entry();e.collection="ok";e.observations=[
@@ -84,7 +83,7 @@ test('calendar days have equal weight and missing dates add no invented price', 
   ];
   const stats=priceStats(e,now);
   assert.equal(stats.average,22500);assert.equal(stats.daily.length,2);assert.equal(stats.minimum,10000);
-  assert.equal(stats.latest.cents,30000);assert.equal(comparison(stats),'O 33,3 % dražší');
+  assert.equal(stats.latest.cents,30000);
 });
 test('price trend weights shops equally and marks changes across measured segments', () => {
   const sample = (day, cents, hour = '08') => ({at:`2026-11-${day}T${hour}:00:00.000Z`, cents});
@@ -117,6 +116,40 @@ test('offer comparison uses currently verified prices and their shop histories',
     {best:null, average:null, shops:0, days:0});
   assert.equal(offerComparison([primary, {...alternative, current_price_cents:20000}], histories, now).best, primary);
 });
+test('usual price is the displayed shop median and needs enough buyable days', () => {
+  const day = offset => new Date(Date.parse(now) - offset * 86400000).toISOString();
+  const e = entry(); e.collection = 'ok'; e.availability = 'in_stock';
+  e.observations = Array.from({length:13}, (_, index) => ({at:day(13 - index), cents:index < 8 ? 10000 : 8000}));
+  assert.deepEqual(signals(e,now).usual, {cents:10000,days:13,known:false,percentage:null,notable:false});
+  e.observations.push({at:now, cents:8000});
+  assert.deepEqual(signals(e,now).usual, {cents:10000,days:14,known:true,percentage:20,notable:true});
+  // A long promotion becomes the usual price instead of a permanent bargain.
+  e.observations = e.observations.map((row, index) => ({...row, cents:index < 6 ? 10000 : 8000}));
+  assert.equal(signals(e,now).usual.percentage,0);
+  assert.equal(signals(e,now).usual.notable,false);
+  // Production receives the same evidence for the exact displayed shop.
+  e.stats90 = {current:10000,usual:10000,usual_days:90};
+  e.overviewOffer = {primary:false,url:'https://other.example.com/green',status:'ok',availability:'in_stock',
+    current_price_cents:9500,usual_price_cents:10000,usual_days:20};
+  assert.equal(overviewSignals(e,now).usual.notable,true);
+  e.overviewOffer.current_price_cents = 9501;
+  assert.equal(overviewSignals(e,now).usual.notable,false);
+  e.overviewOffer.current_price_cents = 11000;
+  assert.equal(overviewSignals(e,now).usual.percentage,-10);
+  e.overviewOffer.current_price_cents = null;
+  assert.equal(overviewSignals(e,now).usual.percentage,null);
+});
+test('sold-out prices stay in history without becoming an achievable minimum or a rise', () => {
+  const e = entry(); e.collection = 'ok'; e.availability = 'in_stock';
+  e.observations = [{at:'2026-11-16T08:00:00.000Z',cents:10000},
+    {at:'2026-11-17T08:00:00.000Z',cents:2000,unavailable:true}, {at:now,cents:10000}];
+  assert.equal(signals(e,now).change.delta,0);
+  assert.equal(signals(e,now).usual.cents,10000);
+  assert.equal(priceHistory([e.observations],now,90).daily.length,3);
+  assert.equal(priceHistory([buyablePrices(e.observations)],now,90).minimum,10000);
+  e.observations = [{at:now,cents:2000,unavailable:true}];
+  assert.equal(signals(e,now).usual,null);
+});
 test('Prague days end correctly in winter, summer and at clock changes', () => {
   assert.equal(endOfDay('2026-11-18'),'2026-11-18T22:59:59.999Z');
   assert.equal(endOfDay('2026-07-18'),'2026-07-18T21:59:59.999Z');
@@ -145,7 +178,7 @@ test('unverified or inactive offers never rank, match stock or report a recent d
     e.collection = ['purchased','removed'].includes(state) ? 'ok' : state;
     e.state = e.collection === 'ok' ? state : 'active';
     const row = overviewSignals(e,now);
-    assert.deepEqual(signals(e,now),{current:null,change:null,stockChange:null});
+    assert.deepEqual(signals(e,now),{current:null,change:null,stockChange:null,usual:null});
     assert.equal(row.price,80000);
     assert.equal(row.priceAt,now);
     assert.deepEqual(visibleEntries([e],{...filters,state:'history',stock:'in_stock'},now),[]);

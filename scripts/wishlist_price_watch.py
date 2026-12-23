@@ -85,7 +85,8 @@ def observe(db, shop, candidate, now):
         return
     # Collection just inserted the triggering price for this exact offer.
     previous = db.execute("""SELECT price FROM observations WHERE offer_id=? AND valid_price(price,currency)
-        ORDER BY sequence DESC LIMIT 1 OFFSET 1""", (shop["offer_id"],)).fetchone()
+        AND availability NOT IN (?,?) ORDER BY sequence DESC LIMIT 1 OFFSET 1""",
+                          (shop["offer_id"], *UNAVAILABLE_STOCK)).fetchone()
     at = stamp(now)
     db.execute("""INSERT INTO price_alerts (owner_id,entry_id,observed_at,label,shop,price_cents,target_cents,
         previous_price_cents,telegram_after) VALUES (?,?,?,?,?,?,?,?,?)""",
