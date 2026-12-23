@@ -141,13 +141,13 @@
       <div id="editor-fields"></div>
       <p class="form-error" id="form-error" role="alert" tabindex="-1" hidden></p>
       <p class="sr-only" id="editor-status" role="status"></p>
-      <div class="form-actions">
+      <div class="form-actions is-sticky">
         <button type="button" class="button secondary" data-close="editor">Zrušit</button>
         <button type="submit" class="button primary" id="editor-submit">Přidat na wishlist</button>
       </div>
     </form>
   </dialog>
-  <dialog id="discard-dialog" class="form-dialog" aria-labelledby="discard-title" aria-describedby="discard-description">
+  <dialog id="discard-dialog" class="form-dialog is-question" aria-labelledby="discard-title" aria-describedby="discard-description">
     <form method="dialog">
       <div class="dialog-heading"><h2 id="discard-title">Zahodit rozpracované údaje?</h2></div>
       <p id="discard-description">Vyplněné údaje se neuloží.</p>
@@ -159,13 +159,13 @@
   </dialog>
   <dialog id="info-dialog" class="form-dialog" aria-labelledby="info-title">
     <div class="dialog-heading"><h2 id="info-title">Jak číst historii cen</h2><button type="button" class="icon-button" data-close="info-dialog" aria-label="Zavřít"><span data-icon="close"></span></button></div>
-    <p>Denní minimum je nejnižší ověřená cena stejné varianty ve sledovaných obchodech. Pro denní průměr nejdřív zprůměrujeme měření každého obchodu a pak dáme každému obchodu stejnou váhu.</p>
-    <p>Body označují začátek měření nebo změnu jedné z cen. Mezery označují dny bez měření. Průměr za období dává každému měřenému dni stejnou váhu.</p>
-    <p>Obvyklá cena je medián denních cen v zobrazeném obchodě za posledních 90 dní. Štítek ukážeme, když se aktuální cena liší aspoň o 5 % a máme nejméně 14 dní s cenou. Ceny vyprodaného zboží do obvyklé ani nejnižší ceny nepočítáme.</p>
-    <p>Do 14 dní s cenou ukazujeme slevu z původní ceny, kterou uvádí obchod. Potom rozhoduje obvyklá cena a tvrzení obchodu najdeš v detailu.</p>
+    <p><strong>Denní minimum</strong> je nejnižší ověřená cena stejné varianty ve sledovaných obchodech. Pro <strong>denní průměr</strong> nejdřív zprůměrujeme měření každého obchodu a pak dáme každému obchodu stejnou váhu.</p>
+    <p><strong>Body</strong> označují začátek měření nebo změnu jedné z cen. <strong>Mezery</strong> označují dny bez měření. Průměr za období dává každému měřenému dni stejnou váhu.</p>
+    <p><strong>Obvyklá cena</strong> je medián denních cen v zobrazeném obchodě za posledních 90 dní. Štítek ukážeme, když se aktuální cena liší aspoň o 5 % a máme nejméně 14 dní s cenou. Ceny vyprodaného zboží do obvyklé ani nejnižší ceny nepočítáme.</p>
+    <p>Do 14 dní s cenou ukazujeme <strong>slevu z původní ceny</strong>, kterou uvádí obchod. Potom rozhoduje obvyklá cena a tvrzení obchodu najdeš v detailu.</p>
     <p>Ceny jsou za samotný výrobek. Počet obchodů započtených v jednotlivých dnech najdeš v tabulce.</p>
   </dialog>
-  <dialog id="confirm-dialog" class="form-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-description">
+  <dialog id="confirm-dialog" class="form-dialog is-question" aria-labelledby="confirm-title" aria-describedby="confirm-description">
     <form method="dialog">
       <div class="dialog-heading"><h2 id="confirm-title">Stornovat nákup?</h2></div>
       <p id="confirm-description">Tento nákup zůstane v historii jako stornovaný a může se obnovit předchozí stav položky.</p>

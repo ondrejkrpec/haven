@@ -525,32 +525,37 @@ function missingAmounts({unknown_price, unknown_reference}) {
 function statisticsMarkup({total, categories, purchases, purchase_cursor}) {
   const missing = missingAmounts(total);
   const rows = purchases.map(purchase => `<li><dl class="ledger-row">
-    <div class="ledger-item"><dt class="sr-only">Položka</dt><dd><a class="item-title" href="${overviewPath}items/${escape(purchase.entry_id)}" id="receipt-${escape(purchase.id)}" data-action="detail" data-id="${escape(purchase.entry_id)}">${escape(purchase.label)}</a><span>${escape(purchase.category)}</span></dd></div>
-    <div class="ledger-date"><dt class="sr-only">Datum</dt><dd><time datetime="${escape(purchase.date)}">${calendarDate(purchase.date)}</time></dd></div>
+    <div class="ledger-item"><dt class="sr-only">Položka</dt><dd><a class="item-title" href="${overviewPath}items/${escape(purchase.entry_id)}" id="receipt-${escape(purchase.id)}" data-action="detail" data-id="${escape(purchase.entry_id)}">${escape(purchase.label)}</a></dd></div>
+    <div class="ledger-date"><dt class="sr-only">Datum a kategorie</dt><dd><time datetime="${escape(purchase.date)}">${calendarDate(purchase.date)}</time> · ${escape(purchase.category)}</dd></div>
     <div class="ledger-amount"><dt>Zaplaceno</dt><dd><strong>${purchase.spending == null ? 'Cena nezadaná' : money(purchase.spending)}</strong><span>${numberFormat.format(purchase.quantity)} ks${purchase.unit_price == null ? '' : ` · ${money(purchase.unit_price)} za kus`}</span></dd></div>
     <div class="ledger-difference"><dt>Úspora</dt><dd><strong class="${savingsTone(purchase.savings).trim()}">${savingsValue(purchase.savings)}</strong><span>${purchase.reference == null ? 'Průměr neznámý' : `Průměr ${money(purchase.reference)} / ks`}</span></dd></div>
   </dl></li>`).join('');
-  const groups = categories.filter(group => group.count).map(group => `<tr><th scope="row">${escape(group.category)}${missingAmounts(group) ? `<small>${missingAmounts(group)}</small>` : ''}</th><td>${money(group.spending)}</td><td class="${savingsTone(group.savings).trim()}">${savingsValue(group.savings)}</td></tr>`).join('');
+  const groups = categories.filter(group => group.count).map(group => `<div><dt>${escape(group.category)}${missingAmounts(group) ? `<small>${missingAmounts(group)}</small>` : ''}</dt>
+    <dd><strong>${money(group.spending)}</strong><span>Úspora <span class="${savingsTone(group.savings).trim()}">${savingsValue(group.savings)}</span></span></dd></div>`).join('');
   const page = statisticsCursors.length;
-  return `<dl class="statistics-summary">
-    <div><dt>Zaplaceno</dt><dd>${money(total.spending)}</dd></div>
-    <div><dt>Čistá úspora</dt><dd class="${savingsTone(total.savings).trim()}">${savingsValue(total.savings)}</dd></div>
-    <div><dt>Počet nákupů</dt><dd>${numberFormat.format(total.count)}</dd></div>
-  </dl>
-  <div class="statistics-notes">
-    ${missing ? `<p>${missing}</p>` : ''}
-    <details id="statistics-explainer"><summary>Jak se počítá úspora</summary><p>Rozdíl mezi uloženým 90denním průměrem při nákupu a zaplacenou cenou za kus se násobí počtem kusů. Nákup nad průměrem čistou úsporu snižuje. Stornované nákupy se nezapočítávají.</p></details>
-  </div>
-  <section class="purchase-ledger" aria-labelledby="ledger-title"><h2 id="ledger-title" tabindex="-1">Jednotlivé nákupy</h2>
-    ${rows ? `<div class="ledger-row ledger-heading" aria-hidden="true"><span>Položka</span><span>Datum</span><span>Zaplaceno</span><span>Úspora</span></div><ul role="list">${rows}</ul>` : '<p class="statistics-message">V tomto výběru nejsou žádné nákupy.</p>'}
+  return `<div class="page-columns statistics-layout">
+  <section class="panel statistics-summary" aria-labelledby="statistics-summary-title">
+    <div class="panel-heading"><h2 id="statistics-summary-title">Souhrn</h2></div>
+    <dl class="fact-list">
+      <div><dt>Zaplaceno</dt><dd><strong>${money(total.spending)}</strong></dd></div>
+      <div><dt>Čistá úspora</dt><dd><strong class="${savingsTone(total.savings).trim()}">${savingsValue(total.savings)}</strong></dd></div>
+      <div><dt>Počet nákupů</dt><dd><strong>${numberFormat.format(total.count)}</strong></dd></div>
+    </dl>
+    <div class="statistics-notes">
+      ${missing ? `<p>${missing}</p>` : ''}
+      <details id="statistics-explainer" class="disclosure"><summary>Jak se počítá úspora</summary><p>Rozdíl mezi uloženým 90denním průměrem při nákupu a zaplacenou cenou za kus se násobí počtem kusů. Nákup nad průměrem čistou úsporu snižuje. Stornované nákupy se nezapočítávají.</p></details>
+    </div>
+  </section>
+  <section class="panel purchase-ledger" aria-labelledby="ledger-title"><div class="panel-heading"><h2 id="ledger-title" tabindex="-1">Jednotlivé nákupy</h2></div>
+    ${rows ? `<div class="ledger-row ledger-heading" aria-hidden="true"><span>Položka</span><span>Zaplaceno</span><span>Úspora</span></div><ul role="list">${rows}</ul>` : '<p class="panel-message">V tomto výběru nejsou žádné nákupy.</p>'}
     ${page > 1 || purchase_cursor ? `<nav class="statistics-pages" aria-label="Stránky nákupů">
       <button class="button secondary" id="statistics-prev-page" type="button" ${page === 1 ? 'disabled' : ''}>${icon('previous')} Předchozí</button>
       <span>Strana ${page}</span>
       <button class="button secondary" id="statistics-next-page" type="button" ${purchase_cursor ? '' : 'disabled'}>Další ${icon('next')}</button>
     </nav>` : ''}
   </section>
-  ${groups ? `<section class="statistics-categories" aria-labelledby="statistics-categories-title"><h2 id="statistics-categories-title">Podle kategorií</h2>
-    <table><thead><tr><th scope="col">Kategorie</th><th scope="col">Zaplaceno</th><th scope="col">Úspora</th></tr></thead><tbody>${groups}</tbody></table></section>` : ''}`;
+  ${groups ? `<section class="panel statistics-categories" aria-labelledby="statistics-categories-title"><div class="panel-heading"><h2 id="statistics-categories-title">Podle kategorií</h2></div>
+    <dl class="fact-list">${groups}</dl></section>` : ''}</div>`;
 }
 
 async function loadStatistics(position) {
@@ -673,29 +678,29 @@ function chart(series) {
     '<div class="chart-dates" aria-hidden="true">' + dates.map(day => '<span>' + day + '</span>').join('') + '</div></figure>';
 }
 
-function renderPriceHistory(entry, now, period) {
-  if (detailError) return '<p class="detail-status warning">' + escape(detailError) + '</p>' +
+function renderPriceHistory(entry, now, period, comparison) {
+  if (detailError) return comparison + '<p class="detail-status warning">' + escape(detailError) + '</p>' +
     '<button type="button" class="button secondary" id="retry-history" data-action="retry-history" data-id="' + escape(entry.id) +
     '">Načíst znovu</button>';
-  if (live && !entry.historyLoaded) return '<p class="chart-empty" role="status">Načítám cenovou historii…</p>';
+  if (live && !entry.historyLoaded) return comparison + '<p class="chart-empty is-loading" role="status">Načítám cenovou historii…</p>';
   const histories = [...entry.priceHistories?.values() ?? [entry.observations]];
   const series = priceHistory(histories, now, period);
-  if (!series.daily.length) return '<p class="chart-empty">V tomto období zatím nemáme ověřenou cenu.</p>';
+  if (!series.daily.length) return comparison + '<p class="chart-empty">V tomto období zatím nemáme ověřenou cenu.</p>';
   const available = priceHistory(histories.map(buyablePrices), now, period);
   const availableMinimum = new Map(available.daily.map(day => [day.date, day.minimum]));
   const last = series.daily.at(-1), first = series.daily[0], lastAvailable = available.daily.at(-1);
   const averageLabel = entry.offers?.length > 1 ? 'Průměr všech nabídek' : 'Průměrná cena za období';
-  return '<div class="price-history-layout"><div class="history-plot">' + chart(series) +
+  return '<div class="history-plot">' + chart(series) +
     '<ul class="chart-legend"><li><span class="minimum"></span> Denní minimum</li>' +
     '<li><span class="average"></span> Denní průměr</li></ul><p class="chart-reading" id="chart-reading" role="status" hidden></p></div>' +
     '<dl class="history-stats">' +
     '<div><dt>Poslední denní minimum</dt><dd>' + money(lastAvailable?.minimum) + '</dd>' +
     (lastAvailable ? '<dd class="history-stat-date">' + calendarDate(lastAvailable.date) + '</dd>' : '') + '</div>' +
     '<div><dt>Nejnižší cena za období</dt><dd>' + money(available.minimum) + '</dd></div>' +
-    '<div><dt>' + averageLabel + '</dt><dd>' + money(series.average) + '</dd></div></dl></div>' +
+    '<div><dt>' + averageLabel + '</dt><dd>' + money(series.average) + '</dd></div></dl>' + comparison +
     '<p class="chart-caption">Naměřeno od ' + calendarDate(first.date) + ' do ' + calendarDate(last.date) +
     ' · Dní s cenou: ' + series.daily.length + '</p>' +
-    '<details id="daily-disclosure"><summary id="daily-summary">Denní ceny v tabulce</summary>' +
+    '<details id="daily-disclosure" class="disclosure"><summary id="daily-summary">Denní ceny v tabulce</summary>' +
     '<table class="daily-table"><caption class="sr-only">Denní minimum a průměr ceny v měřených obchodech</caption>' +
     '<thead><tr><th scope="col">Den</th><th scope="col">Minimum</th><th scope="col">Průměr</th><th scope="col">Obchody</th></tr></thead><tbody>' +
     series.daily.map(day => '<tr><th scope="row">' + calendarDate(day.date) + '</th><td>' + money(day.minimum) +
@@ -733,21 +738,21 @@ function renderOffers(entry) {
   const {visible, more} = offerGroups(entry.offers);
   const rows = offers => `<ul class="offer-list">${offers.map(o => trackedOffer(entry,o)).join('')}</ul>`;
   const extra = more.some(o => o.current_price_cents != null) ? 'Další obchody' : 'Bez aktuální ceny';
-  const tracked = count > 1 ? `<div class="tracked-shops">
-    <h2 id="offers-title" tabindex="-1">Sledované obchody (${count})</h2>
-    ${visible.length ? rows(visible) : ''}
-    ${more.length ? `<details id="more-offers"><summary>${extra} (${more.length})</summary>${rows(more)}</details>` : ''}
-  </div>` : '<h2 id="offers-title" class="sr-only">Další obchody</h2>';
   const full = count >= maxTrackedShops;
-  const actions = full ? '' : `<div class="offer-actions">
+  const actions = full || entry.state !== 'active' ? '' : `<div class="offer-actions">
     <button type="button" class="text-button" data-action="find-offers" data-id="${escape(entry.id)}"
       aria-disabled="${offerSearch?.status === 'loading'}">${icon('search')} Najít další obchody</button>
     <button type="button" class="text-button" data-action="add-offer"
       data-id="${escape(entry.id)}">${icon('plus')} Přidat nabídku</button>
   </div>`;
-  return `<section class="shop-comparison" aria-labelledby="offers-title">
+  const tracked = count > 1 ? `<div class="tracked-shops">
+    ${visible.length ? rows(visible) : ''}
+    ${more.length ? `<details id="more-offers" class="disclosure"><summary>${extra} (${more.length})</summary>${rows(more)}</details>` : ''}
+  </div>` : '';
+  return `<section class="panel shop-comparison" aria-labelledby="offers-title">
+    <div class="panel-heading"><h2 id="offers-title" tabindex="-1">${count > 1 ? `Sledované obchody (${count})` : 'Další obchody'}</h2>${actions}</div>
     ${tracked}
-    ${entry.state === 'active' ? `<div class="shop-discovery">${actions}${renderOfferSearch(entry, full)}</div>` : ''}
+    ${entry.state === 'active' ? renderOfferSearch(entry, full) : ''}
   </section>`;
 }
 
@@ -865,8 +870,8 @@ function renderPriceWatch(entry, now, quote) {
   const min = Number.isFinite(current) ? Math.max(1, Math.floor(Math.min(current * .7, history.minimum ?? current) / 100) * 100) : null;
   watchView = {current:Number.isFinite(current) ? current : null, history, min};
   const slider = min != null && min < current ? sliderPosition(watchPrice(text) ?? suggested ?? min, min, current) : null;
-  return `<div class="price-watch"><section aria-labelledby="price-watch-title">
-    <h3 id="price-watch-title" tabindex="-1">Hlídat cenu</h3>
+  return `<div class="panel price-watch"><section aria-labelledby="price-watch-title">
+    <div class="panel-heading"><h2 id="price-watch-title" tabindex="-1">Hlídat cenu</h2></div>
     <div class="watch-current"><span>Nejnižší sledovaná cena</span><strong>${watchView.current == null ? 'Zatím neověřena' : money(current)}</strong></div>
     <form id="price-watch-form" novalidate>
       <label for="watch-price">Cílová cena<span class="sr-only"> (v korunách)</span></label>
@@ -877,7 +882,7 @@ function renderPriceWatch(entry, now, quote) {
         <div class="watch-range-labels" aria-hidden="true"><span>${money(min)}</span><span>${money(current)}</span></div>` : ''}
       <p class="watch-message" id="watch-message">${escape(watchMessage(text, watchView))}</p>
       <p class="watch-error" id="watch-error" role="alert" ${error ? '' : 'hidden'}>${escape(error)}</p>
-      <div class="watch-actions"><button id="watch-save" type="submit" class="button primary" ${busy ? 'disabled' : ''}>
+      <div class="watch-actions"><button id="watch-save" type="submit" class="button secondary" ${busy ? 'disabled' : ''}>
         ${icon('bell')} ${saving ? 'Ukládám…' : saved != null ? 'Uložit limit' : 'Zapnout hlídání'}</button>
         ${saved != null ? `<button type="button" id="watch-stop" class="text-button" ${busy ? 'disabled' : ''}>Vypnout</button>` : ''}</div>
     </form>
@@ -996,19 +1001,37 @@ function renderQuote(entry, quote, multiple) {
   return `<div class="detail-quote">
     <div class="detail-price">
       ${label ? `<small>${label}</small>` : ''}
-      ${price != null ? `<strong>${money(price)}</strong>` : '<span>Cena není k dispozici</span>'}
-      <span class="quote-shop">${shop}</span>
+      ${price != null ? `<strong${historical ? ' class="is-stale"' : ''}>${money(price)}</strong>` : '<span>Cena není k dispozici</span>'}
+      ${usualComparison(usual)}
     </div>
-    <div class="product-signals">${availability(source, stockChange)}
+    <div class="product-signals"><span class="quote-shop">${shop}</span> ${availability(source, stockChange)}
       ${at ? `<span class="subtext">${historical ? 'Cena z' : verifiedStock(source) ? 'Ověřeno' : 'Poslední kontrola'}
         <time datetime="${escape(at)}">${historical ? date(at) : checkedTime(at)}</time></span>` : ''}
     </div>
+    ${priceChange(change)}
     ${difference != null ? `<p class="shop-difference">O ${money(difference)} méně než v původním obchodě
       <a href="${escape(entry.url)}" target="_blank" rel="noopener noreferrer">${escape(shopName(entry.url))}</a></p>` : ''}
-    ${usualComparison(usual)}
-    ${priceChange(change)}
     ${claimedDiscount(claim, usual)}
   </div>`;
+}
+
+function purchaseRow(entry, purchase) {
+  const {unitCents, quantity, reference, voidedAt} = purchase;
+  const id = escape(entry.id), key = escape(purchase.id);
+  const compared = reference != null && unitCents != null;
+  const saved = compared && reference >= unitCents;
+  return `<li class="purchase-card${voidedAt ? ' voided' : ''}">
+    <div class="purchase-when"><strong>${calendarDate(purchase.date)}</strong>
+      <span>${unitCents == null ? `${quantity} ks` : `${quantity} × ${money(unitCents)} za kus`}</span>
+      <span>${compared ? `Průměr při nákupu ${money(reference)}` : 'Srovnání zatím není známé.'}</span></div>
+    <div class="purchase-paid"><strong>${unitCents == null ? 'Cena nezadaná' : money(unitCents * quantity)}</strong>
+      ${voidedAt ? '<span>Stornováno</span>' : compared ? `<span class="${saved ? 'gain' : 'loss'}">${saved ? 'Úspora' : 'Nad průměrem'} ${
+        money(Math.abs(reference - unitCents) * quantity)}</span>` : ''}</div>
+    <div class="purchase-edit-actions">${voidedAt ? '' : `<button type="button" class="icon-button" data-action="correct" data-id="${id}" data-purchase="${key}"
+        aria-label="Opravit" title="Opravit">${icon('edit')}</button>
+      <button type="button" class="icon-button" ${purchase.canVoid === false
+        ? 'disabled title="Předchozí stav nelze bezpečně obnovit po novější změně nebo u historického nákupu."' : 'title="Stornovat nákup"'}
+        data-action="void" data-id="${id}" data-purchase="${key}" aria-label="Stornovat nákup">${icon('close')}</button>`}</div></li>`;
 }
 
 function purchaseSuggestion(entry) {
@@ -1056,9 +1079,7 @@ function renderDetail() {
     <div class="detail-product">${thumbnail(entry.image, {large:true})}<div>
       <h1 id="detail-title" tabindex="-1">${escape(entry.name)}</h1>
       <p class="context-label">${escape(entry.category)} · ${entry.mode === 'recurring' ? 'Opakovaně' : 'Jednorázově'}</p>
-    </div>
-    ${renderQuote(entry, quote, hasAlternative)}
-    </div>
+    </div></div>
     ${failed ? `<p class="detail-status warning">${hasAlternative ? 'Poslední kontrola v původním obchodě se nepodařila.'
       : 'Poslední kontrola se nepodařila. Zobrazený stav pochází z posledního úspěšného ověření.'}</p>` : ''}
     ${pending ? `<p class="detail-status">${live ? hasAlternative
@@ -1067,6 +1088,9 @@ function renderDetail() {
       : 'Odkaz je uložený. Čeká na první ověření ceny a dostupnosti.' : 'Odkaz je uložený v ukázce.'}</p>` : ''}
     ${entry.collection === 'unsupported' ? '<p class="detail-status">Původní obchod Haven zatím neumí sledovat.</p>' : ''}
     ${entry.state === 'purchased' && !entry.removedAt ? '<p class="detail-status">Tato položka už je koupená.</p>' : ''}
+    ${days ? `<div class="detail-quiet">Upozornění pozastavena ještě ${days} dní.<button type="button" class="text-button" data-action="unmute" data-id="${id}">Obnovit</button></div>` : ''}
+    <div class="page-columns"><div class="detail-main">
+    <section class="panel quote-panel" aria-label="Cena a nákup">${renderQuote(entry, quote, hasAlternative)}
     <div class="detail-actions buying-actions">
       <a class="button primary" id="open-shop" href="${escape(quote.source.url)}" target="_blank" rel="noopener noreferrer">
         <span>Otevřít ${escape(shopName(quote.source.url))}${quote.current != null ? ` za ${money(quote.current)}` : ''}</span> ${icon('external')}</a>
@@ -1076,21 +1100,25 @@ function renderDetail() {
       ${watch ? `<a class="text-button detail-jump" data-action="jump" href="#price-watch-title">${icon('bell')} ${entry.restockWatchEnabled !== undefined
         ? 'Hlídat položku' : entry.priceWatchTarget == null ? 'Hlídat cenu' : 'Cenový limit'}</a>` : ''}
     </div>
-    ${days ? `<div class="detail-quiet">Upozornění pozastavena ještě ${days} dní.<button type="button" class="text-button" data-action="unmute" data-id="${id}">Obnovit</button></div>` : ''}
+    </section>
     ${renderOffers(entry)}
-    <div class="pricing-layout${watch ? ' has-watch' : ''}"><section class="detail-section" aria-labelledby="price-history-title">
-      <div class="section-title"><h2 id="price-history-title">Vývoj ceny</h2><button type="button" class="text-button" id="history-info">Jak číst historii</button></div>
-      ${comparisonText}
+    <section class="panel" aria-labelledby="price-history-title">
+      <div class="panel-heading"><h2 id="price-history-title">Vývoj ceny</h2><button type="button" class="text-button" id="history-info">Jak číst historii</button></div>
       <div class="detail-history"><div class="chart-tabs" role="group" aria-label="Období cenové historie">${[[30,'Měsíc'],[90,'90 dní'],[180,'6 měsíců'],[365,'Rok'],[36500,'Vše']].map(([value,label])=>`<button type="button" data-range="${value}" aria-pressed="${range===value}">${label}</button>`).join('')}</div>
-        ${renderPriceHistory(entry, now, range)}</div>
-    </section>${watch}</div>
-    ${entry.note ? `<section class="detail-section"><div class="section-title"><h3>Tvoje poznámka</h3></div><p class="detail-note">${escape(entry.note)}</p></section>` : ''}
-    <section class="detail-section"><dl class="detail-meta"><div><dt>Přidáno</dt><dd>${date(entry.createdAt)}</dd></div><div><dt>Poslední úspěšná kontrola · ${escape(shopName(quote.source.url))}</dt><dd>${checkedTime(quote.source.checkedAt)}</dd></div></dl></section>
-    ${entry.purchases.length ? `<section class="detail-section"><div class="section-title"><h3>Nákupy této položky</h3></div>${[...entry.purchases].reverse().map(p => `<div class="purchase-card ${p.voidedAt ? 'voided' : ''}"><div><strong>${date(p.date+'T12:00:00Z')}</strong><span>${p.unitCents==null?'Cena nezadaná':money(p.unitCents*p.quantity)}</span></div><p>${p.quantity} × ${money(p.unitCents)} za kus${p.voidedAt ? ' · Stornováno' : ''}<br>${p.reference == null || p.unitCents == null ? 'Srovnání zatím není známé.' : `Průměr při nákupu ${money(p.reference)} · ${p.reference >= p.unitCents ? 'Úspora' : 'Nad průměrem'} ${money(Math.abs(p.reference-p.unitCents)*p.quantity)}`}</p>${!p.voidedAt ? `<div class="purchase-edit-actions"><button class="text-button" data-action="correct" data-id="${escape(entry.id)}" data-purchase="${escape(p.id)}">Opravit</button><button class="text-button" ${p.canVoid===false?'disabled title="Předchozí stav nelze bezpečně obnovit po novější změně nebo u historického nákupu."':''} data-action="void" data-id="${escape(entry.id)}" data-purchase="${escape(p.id)}">Stornovat nákup</button></div>` : ''}</div>`).join('')}</section>` : ''}
-    ${!entry.removedAt ? `<section class="detail-section detail-actions" id="detail-refresh">
-      ${entry.state === 'active' ? `<button type="button" class="button secondary" aria-disabled="${refreshing.has(entry.id)}" data-action="refresh" data-id="${id}">${icon('refresh')} ${refreshing.has(entry.id) ? 'Kontroluji…' :
-        entry.offers?.length > 1 ? 'Zkontrolovat původní cenu' : 'Zkontrolovat cenu'}</button>` : ''}
-      <button type="button" class="text-button remove-link" data-action="remove" data-id="${id}">Odstranit položku</button></section>` : ''}`,
+        ${renderPriceHistory(entry, now, range, comparisonText)}</div>
+    </section>
+    ${entry.purchases.length ? `<section class="panel" aria-labelledby="purchases-title"><div class="panel-heading"><h2 id="purchases-title">Nákupy této položky</h2></div>
+      <ul class="purchase-list" role="list">${[...entry.purchases].reverse().map(purchase => purchaseRow(entry, purchase)).join('')}</ul></section>` : ''}
+    </div><div class="detail-side">${watch}
+    ${entry.note ? `<section class="panel" aria-labelledby="note-title"><div class="panel-heading"><h2 id="note-title">Tvoje poznámka</h2></div><p class="detail-note">${escape(entry.note)}</p></section>` : ''}
+    <section class="panel" aria-labelledby="about-title"><div class="panel-heading"><h2 id="about-title">O položce</h2></div>
+      <dl class="fact-list detail-meta"><div><dt>Přidáno</dt><dd>${date(entry.createdAt)}</dd></div>
+        <div><dt>Poslední úspěšná kontrola · ${escape(shopName(quote.source.url))}</dt><dd>${checkedTime(quote.source.checkedAt)}</dd></div></dl>
+      ${!entry.removedAt ? `<div class="detail-actions" id="detail-refresh">
+        ${entry.state === 'active' ? `<button type="button" class="button secondary" aria-disabled="${refreshing.has(entry.id)}" data-action="refresh" data-id="${id}">${icon('refresh')} ${refreshing.has(entry.id) ? 'Kontroluji…' :
+          entry.offers?.length > 1 ? 'Zkontrolovat původní cenu' : 'Zkontrolovat cenu'}</button>` : ''}
+        <button type="button" class="text-button remove-link" data-action="remove" data-id="${id}">${icon('trash')} Odstranit položku</button></div>` : ''}</section>
+    </div></div>`,
     '#detail-close');
 }
 function field(label, name, value = '', attributes = '', help = '') {
@@ -1227,9 +1255,10 @@ function showPreview(status, message, product = null, variants = []) {
   content.hidden = !product;
   content.innerHTML = product ? `${thumbnail()}<div class="preview-identity">
     <strong>${escape(product.name)}</strong>
-    <div class="preview-facts"><span class="preview-price">${price == null ? 'Cena nezjištěna' : money(price)}</span>
-    <span>${stock(product.availability)}</span><span>${escape(product.shop)}</span></div>
-    ${usualComparison(usual)}${claimedDiscount(shopClaim(original, price), usual)}
+    <div class="preview-facts"><span>${escape(product.shop)}</span> · <span>${stock(product.availability)}</span></div></div>
+    <div class="preview-cost"><span class="preview-price">${price == null ? 'Cena nezjištěna' : money(price)}</span>
+    ${usualComparison(usual, true)}</div>
+    <div class="preview-notes">${claimedDiscount(shopClaim(original, price), usual)}
     ${product.variant_url ? '<p>Odkaz doplněn o variantu.</p>' : ''}</div>` : '';
   if (product?.photo) content.querySelector('.thumbnail').append(product.photo);
   action.hidden = !['unavailable', 'retry_later'].includes(status);
@@ -1410,7 +1439,7 @@ function openEditor(action, id = null, purchaseId = null, found = null) {
       (liveAdd ? mode : `<div class="form-pair">${category}${mode}</div>`) +
       `<label class="form-field"><span>Poznámka</span><textarea name="note" maxlength="2000">${escape(entry?.note||'')}</textarea></label>`;
     $('#editor-fields').innerHTML = url + (action === 'add'
-      ? `${liveAdd ? previewPanel + addCategory : ''}<details class="extra-fields"><summary>Další údaje</summary>
+      ? `${liveAdd ? previewPanel + addCategory : ''}<details class="extra-fields disclosure"><summary>Další údaje</summary>
         <div class="disclosure-content"><div class="extra-field-inputs">${extra}</div></div></details>` : extra);
     if (liveAdd) showPreview('', '');
   }
