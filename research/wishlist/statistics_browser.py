@@ -556,6 +556,10 @@ def main():
                     def audit(name, target=page):
                         if not args.axe:
                             return
+                        # Contrast is only meaningful once a dialog has finished fading in.
+                        target.evaluate("""() => Promise.all(document.getAnimations()
+                          .filter(({effect}) => effect.getTiming().iterations !== Infinity)
+                          .map(({finished}) => finished.catch(() => {})))""")
                         target.evaluate(args.axe.read_text())
                         report = target.evaluate("""async () => (await axe.run({
                           runOnly: {type: 'tag', values: ['wcag2a','wcag2aa','wcag21aa','wcag22aa']}
