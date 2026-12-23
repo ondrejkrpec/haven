@@ -1,0 +1,20 @@
+= ADR 0023: Recognize Shopify shops from a pasted link
+
+Status: accepted 2026-12-23.
+
+== Context
+
+The shared adapter reads any Shopify shop the same way, yet each new shop needed a code change and a deployment. Until now Haven connected only to shops on a fixed list.
+
+== Decision
+
+The preview may send one Storefront API request to an unlisted shop after the authenticated owner pastes a product link. A verified CZK price for the product is the only accepted proof. Everything else is reported as an unsupported shop.
+
+The preview worker still has no access to the database. The shop is recorded in the transaction that saves the first offer, from the worker's own result which the gateway attaches. The browser cannot supply it. Collection uses the adapter only for listed or recorded shops.
+
+== Consequences
+
+* The preview worker can now contact an arbitrary public HTTPS host. Address, TLS, size and time limits are unchanged, private addresses are refused, and no redirect is followed.
+* The first message for an unreachable or throttled Shopify shop is the same as for an unsupported one. After a restart of the preview worker this also applies to a recorded shop, until its next successful preview. Its daily collection is not affected.
+* Recorded shops stay outside the search for other offers. Listing a shop remains an explicit change.
+* The record is one metadata row per shop, so the database schema is unchanged. An older release ignores it and reports the shop as unsupported.

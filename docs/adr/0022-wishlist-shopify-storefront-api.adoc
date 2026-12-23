@@ -8,7 +8,7 @@ Fabini and Roborock run on Shopify. Haven read their product pages and changed t
 
 == Decision
 
-One adapter reads every supported Shopify shop through the public Storefront API without an access token. It replaces the page readers, the browser path and the predictive search for these shops. Hosts stay on an explicit list.
+One adapter reads every supported Shopify shop through the public Storefront API without an access token. It replaces the page readers, the browser path and the predictive search for these shops. Hosts stay on an explicit list. link:0023-wishlist-shopify-recognition.adoc[ADR 0023] later added recognition of other shops.
 
 Haven keeps its identifying User-Agent, honors refusals and does not switch to another client after one. It does not disguise the browser or rotate addresses.
 

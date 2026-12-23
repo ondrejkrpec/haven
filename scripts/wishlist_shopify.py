@@ -1,4 +1,4 @@
-"""One reader for every supported Shopify shop, using its public Storefront API instead of the rendered page."""
+"""One reader for every Shopify shop, using its public Storefront API instead of the rendered page."""
 
 import http.client
 import json
@@ -7,7 +7,7 @@ from scripts.wishlist_collection import SHOPIFY_ADAPTER
 from scripts.wishlist_discovery import CATALOG_QUERY, MAX_RESULTS, product_link
 from scripts.wishlist_extract import gtin_key, identity
 from scripts.wishlist_fetch import FetchError, connection, failure, offer_result, retry_delay
-from scripts.wishlist_media import SHOPIFY, image_url
+from scripts.wishlist_media import SHOPIFY, image_url, may_be_shopify
 from scripts.wishlist_money import observed_price, valid_original
 from scripts.wishlist_protocol import decode
 
@@ -102,7 +102,7 @@ def fetch_offer(url, *, preview=False, identify=False):
         if link is None:
             return failure("destination_denied")
         shop, path, query = identity(link)
-        if shop not in SHOPIFY:
+        if not may_be_shopify(shop):
             return failure("destination_denied")
         handle = path.removeprefix("/products/")
         if query:

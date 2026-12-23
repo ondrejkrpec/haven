@@ -8,16 +8,17 @@ from decimal import Decimal
 import re
 import signal
 import time
+from urllib.parse import urlsplit
 
 from scripts import wishlist_alza_history as alza_history
-from scripts.wishlist_collection import ADAPTERS, VILGAIN_ADAPTER, validate_result
+from scripts.wishlist_collection import ADAPTERS, SHOPIFY_ADAPTER, VILGAIN_ADAPTER, validate_result
 from scripts.wishlist_collector import fetch_process, request as socket_request
 from scripts.wishlist_collector import run_fetch_process, run_image_process, vilgain_needs_browser, with_alza_stock
 from scripts.wishlist_discovery import CATALOGS, KULINA, MAX_RESULTS, product_link
 from scripts.wishlist_domain import source_host
 from scripts.wishlist_extract import gtin_key
 from scripts.wishlist_language_contract import PRODUCT_CATEGORIES, discovery_query
-from scripts.wishlist_media import DATART, FLAMARO, IMAGE_FRAME_LIMIT, image_url
+from scripts.wishlist_media import DATART, FLAMARO, IMAGE_FRAME_LIMIT, SHOPIFY, image_url
 from scripts.wishlist_money import cents, usual_price, valid_price
 from scripts.wishlist_socket import PeerServer
 
@@ -52,6 +53,7 @@ class PreviewServer(PeerServer):
         self.discovery_active = False
         self.next_discovery = 0
         self.retry_until = {}
+        self.recognized = set()
         self.image_locks = {}
 
     async def category_for(self, name):
@@ -88,11 +90,23 @@ class PreviewServer(PeerServer):
             raise ValueError("preview_arguments")
         url = args["url"]
         host = source_host(url)
+        alias = host.removeprefix("www.") if host.startswith("www.") else "www." + host
+        moved = alias in SHOPIFY and host not in self.adapters
+        if moved:
+            # Shopify answers on both names. Keep one name per supported shop.
+            url, host = urlsplit(url)._replace(netloc=alias).geturl(), alias
         adapter = self.adapters.get(host)
-        if adapter is None:
-            return result | {"data": {"status": "unsupported"}}
+        unlisted = adapter is None
+        if unlisted:
+            # One small API request tells whether an unknown shop runs on Shopify and sells this product in CZK.
+            if host in ADAPTERS or alias in ADAPTERS or not product_link(host, url):
+                return result | {"data": {"status": "unsupported"}}
+            adapter = SHOPIFY_ADAPTER
+        # Until a shop has been recognized, a refusal says nothing more than that it is not supported.
+        refused = "unsupported" if unlisted and host not in self.recognized else None
         if not self.reserve_host(host):
-            return result | {"data": {"status": "retry_later"}}
+            waiting = self.clock() < self.retry_until.get(host, 0)
+            return result | {"data": {"status": (waiting and refused) or "retry_later"}}
         try:
             identity = {"identify": True} if host in CATALOGS else {}
             outcome = await self.fetcher({"url": url, "adapter": adapter}, timeout=8, preview=True, **identity)
@@ -112,10 +126,14 @@ class PreviewServer(PeerServer):
         if delay == 0 and host == "www.intimissimi.com" and (variants := outcome.get("variants")):
             return result | {"data": {"status": "choose_variant", "variants": variants}}
         if outcome["status"] != "ok":
-            return result | {"data": {"status": "retry_later" if delay else "unavailable"}}
+            return result | {"data": {"status": refused or ("retry_later" if delay else "unavailable")}}
         offer = outcome["offer"]
         if offer["price"] is not None and not valid_price(offer["price"], offer.get("currency")):
             return result | {"data": {"status": "unavailable"}}
+        if unlisted:
+            self.recognized.add(host)
+        if moved:
+            outcome.setdefault("variant_url", url)
         data = {"status": "ready", "name": offer["name"], "price": offer["price"], "availability": offer["availability"]}
         if len(self.preview_results) >= 64:
             self.preview_results.popitem(last=False)

@@ -1344,7 +1344,7 @@ function schedulePreview(input, delay = 450) {
       } else if (result.status === 'choose_variant') {
         showPreview('choose_variant', 'Pro ověření ceny a dostupnosti vyber velikost.', null, result.variants);
       } else if (result.status === 'unsupported') {
-        showPreview('unsupported', 'Ceny z tohoto obchodu Haven zatím neumí sledovat, proto odkaz nejde přidat.');
+        showPreview('unsupported', 'Tento obchod není podporovaný, proto odkaz nejde přidat.');
       } else if (result.status === 'retry_later') {
         showPreview('retry_later', 'Obchod teď načítání dočasně omezuje. Zkus to za chvíli.');
       } else {

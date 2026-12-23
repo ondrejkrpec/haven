@@ -6,11 +6,11 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-from scripts import wishlist_shopify as shopify
+from scripts import wishlist_fetch, wishlist_shopify as shopify
 from scripts.wishlist_collection import ADAPTERS, SHOPIFY_ADAPTER, validate_result
 from scripts.wishlist_discovery import catalog, product_link
 from scripts.wishlist_fetch import FetchError, fetch
-from scripts.wishlist_media import SHOPIFY, image_url
+from scripts.wishlist_media import IMAGE_HOSTS, SHOPIFY, image_url
 
 BARCODE = "1234567890128"
 PICTURE = "https://cdn.shopify.com/s/files/1/0000/0000/0001/files/Synthetic-pan_01_800x800.webp?v=100"
@@ -134,13 +134,27 @@ class ShopifyTests(unittest.TestCase):
 
     def test_other_hosts_and_pages_never_receive_a_request(self):
         with self.answers() as (_, connect):
-            for url in ("https://cz.roborock.com/products/synthetic", "https://www.momenti.cz/products/synthetic",
+            for url in ("https://www.momenti.cz/products/synthetic", "https://www.alza.cz/products/synthetic",
+                        "https://shop.example.com/synthetic", "https://shop.example.com/products/synthetic?currency=EUR",
                         "https://roborock.cz/cart", "https://roborock.cz/products/synthetic?checkout=true",
                         "https://roborock.cz/products/synthetic?variant=1&variant=2",
                         "https://roborock.cz/products/synthetic?variant=invalid"):
                 with self.subTest(url=url):
                     self.assertEqual(fetch(url, SHOPIFY_ADAPTER)["reason"], "destination_denied")
             connect.assert_not_called()
+
+    def test_an_unlisted_shop_gets_the_same_checks_and_only_the_platform_photos(self):
+        url = "https://shop.example.com/products/synthetic?variant=1001"
+        result = self.exact(variant(), url + "&srsltid=synthetic&gclid=synthetic", preview=True)
+        self.assertEqual((result["status"], result["offer"]["price"], result["image_url"]), ("ok", "249.90", PICTURE))
+        validate_result(result, shop="shop.example.com")
+        self.assertEqual(self.exact(variant(price=money("9.9", "EUR")), url)["reason"], "offer_unverified")
+        self.assertIsNone(image_url("shop.example.com", "https://shop.example.com/cdn/shop/files/synthetic.png"))
+        self.assertEqual(set(IMAGE_HOSTS), set(ADAPTERS))
+        with patch.object(wishlist_fetch.socket, "getaddrinfo",
+                          return_value=[(2, 1, 6, "", ("100.64.0.1", 443))]), patch.object(wishlist_fetch.socket, "socket") as raw:
+            self.assertEqual(fetch(url, SHOPIFY_ADAPTER)["reason"], "destination_denied")
+            raw.assert_not_called()
 
     def test_barcode_search_returns_only_the_variant_with_the_same_barcode(self):
         def found(handle, *variants):
@@ -159,6 +173,7 @@ class ShopifyTests(unittest.TestCase):
             self.assertIsNone(catalog("roborock.cz", BARCODE)["urls"])
         with self.answers() as (_, connect):
             self.assertIsNone(catalog("roborock.cz", "https://other.invalid")["urls"])
+            self.assertIsNone(catalog("shop.example.com", BARCODE)["urls"])
             connect.assert_not_called()
 
     def test_photos_and_links_are_limited_to_the_platform_paths(self):

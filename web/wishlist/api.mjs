@@ -11,7 +11,7 @@ const messages = {
   invalid_request:'Zadané údaje nelze uložit. Zkontroluj cenu, množství a datum.',
   price_required:'Cena z náhledu už není aktuální. Načítám ji znovu, pak položku ulož.',
   offer_exists:'Nabídka z tohoto obchodu už u položky je.',
-  offer_unsupported:'Ceny z tohoto obchodu Haven zatím neumí sledovat.',
+  offer_unsupported:'Tento obchod není podporovaný.',
   offer_limit:'K položce lze přidat nejvýše pět alternativních nabídek.',
   unavailable:'Výsledek se nepodařilo ověřit. Zkontroluj přehled; opakování stejného požadavku změnu nezdvojí.',
 };
