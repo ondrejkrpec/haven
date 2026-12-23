@@ -9,7 +9,7 @@ import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from scripts.wishlist_money import observed_price, valid_original
-from scripts.wishlist_media import DATART, FLAMARO, POTTEN, ROBOROCK, image_url, product_image
+from scripts.wishlist_media import DATART, FABINI, FLAMARO, POTTEN, ROBOROCK, image_url, product_image
 
 MAX_BYTES = 4 * 1024 * 1024
 VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
@@ -398,32 +398,55 @@ def visible_nodes(root):
         pending.extend(child for child in reversed(node.children) if isinstance(child, Node))
 
 
+def has_class(node, name):
+    return name in (node.attrs.get("class") or "").split()
+
+
 def crossed_out(nodes, current):
     """Read one crossed-out amount beside the verified price; an unclear claim never rejects the offer."""
     if current is None or len(nodes) != 1:
         return None
     text = "".join(child.text() if isinstance(child, Node) else child for child in nodes[0].children
-                   if not isinstance(child, Node) or "sr-only" not in (child.attrs.get("class") or "").split())
+                   if not isinstance(child, Node) or not has_class(child, "sr-only"))
     try:
-        original = displayed_czk(text)
+        original = displayed_czk(spaced_thousands(text))
     except ExtractionError:
         return None
     return original if valid_original(original, current) else None
 
 
-def shoptet_original(product, current):
-    boxes = [list(visible_nodes(node)) for node in visible_nodes(product)
-             if "p-final-price-wrapper" in (node.attrs.get("class") or "").split()]
+def spaced_thousands(text):
+    # Roborock groups thousands with a dot. Czech decimals use a comma, so three digits after a dot are a group.
+    return re.sub(r"(?<=[0-9])\.(?=[0-9]{3}(?![0-9]))", " ", text)
+
+
+def boxed_original(boxes, current_class, original_class, current):
+    """Use a crossed-out price only from the one box that also displays the verified current price."""
     if len(boxes) != 1:
         return None
-    def named(name):
-        return [node for node in boxes[0] if name in (node.attrs.get("class") or "").split()]
+    box = list(visible_nodes(boxes[0]))
     try:
-        if [displayed_czk(node.text()) for node in named("price-final-holder")] != [current]:
+        if [displayed_czk(spaced_thousands(node.text())) for node in box if has_class(node, current_class)] != [current]:
             return None
     except ExtractionError:
         return None
-    return crossed_out(named("price-standard"), current)
+    return crossed_out([node for node in box if has_class(node, original_class)], current)
+
+
+def page_original(host, document, product, current):
+    if host in SHOPTET and product is not None:
+        boxes = [node for node in visible_nodes(product) if has_class(node, "p-final-price-wrapper")]
+        return boxed_original(boxes, "price-final-holder", "price-standard", current)
+    if host == FABINI:
+        boxes = [node for node in visible_nodes(document.root) if has_class(node, "fabini-price-display__prices")]
+        return boxed_original(boxes, "fabini-price-display__price", "fabini-price-display__compare", current)
+    if host == ROBOROCK:
+        # The template keeps the sale markup in the page and shows it only under price--on-sale.
+        boxes = [sale for main in visible_nodes(document.root) if (main.attrs.get("id") or "").startswith("price-template--")
+                 for price in visible_nodes(main) if has_class(price, "price--on-sale")
+                 for sale in visible_nodes(price) if has_class(sale, "price__sale")]
+        return boxed_original(boxes, "price-item--sale", "price-item--regular", current)
+    return None
 
 
 def datart_offer(document, requested, *, identify):
@@ -649,8 +672,8 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
             raise ExtractionError("offer_unverified")
         result = {**output, "status": "extracted", "reason": "structured_offer_candidate",
                   "evidence": evidence, "offer": offer}
-        if requested[0] in SHOPTET and len(shoptet_details) == 1 and (
-                original := shoptet_original(shoptet_details[0], offer["price"])):
+        shoptet_detail = shoptet_details[0] if len(shoptet_details) == 1 else None
+        if original := page_original(requested[0], document, shoptet_detail, offer["price"]):
             offer["original_price"] = original
         if variant_url:
             result["variant_url"] = variant_url

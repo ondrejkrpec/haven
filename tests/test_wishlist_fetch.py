@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from scripts import wishlist_alza_history as alza_history, wishlist_fetch as fetch
+from scripts.wishlist_extract import extract
 from scripts.wishlist_collector import run_fetch
 from tests.test_wishlist_extract import page, product
 
@@ -392,6 +393,37 @@ class FetchTests(unittest.TestCase):
                 result = fetch.fetch(url, adapter)
                 self.assertEqual(result["offer"]["price"], "249.90")
                 self.assertEqual(result.get("original_price"), expected)
+
+    def test_shopify_original_price_comes_from_the_main_product_only(self):
+        fabini = "https://www.fabini.cz/products/synthetic?variant=123456"
+        roborock = "https://roborock.cz/products/synthetic?variant=123456"
+
+        def fabini_box(original, current="249,90 Kč"):
+            return (f'<div class="fabini-price-display__prices"><p class="fabini-price-display__compare">{original}</p>'
+                    f'<p class="fabini-price-display__price">{current}</p></div>')
+
+        def roborock_box(original, current="1.249,90 Kč", state="price--on-sale", name="price-template--1__main"):
+            return (f'<div id="{name}"><div class="price {state}"><div class="price__regular">'
+                    f'<span class="price-item--regular">{current}</span></div><div class="price__sale">'
+                    f'<s class="price-item--regular">{original}</s><span class="price-item--sale">{current}</span></div></div></div>')
+
+        card = '<span class="compare-at-price">9 999 Kč</span>'
+        cases = [(fabini, "249.90", markup, expected) for markup, expected in (
+            (fabini_box("2&nbsp;147 Kč") + card, "2147.00"), (card, None), (fabini_box("199 Kč"), None),
+            (fabini_box("299 Kč", "199 Kč"), None), (fabini_box("299 Kč") * 2, None))]
+        cases += [(roborock, "1249.90", markup, expected) for markup, expected in (
+            (roborock_box("36.990 Kč") + roborock_box("9.999 Kč", name="price-Sticky-template--1__main"), "36990.00"),
+            (roborock_box("36.990 Kč", state=""), None), (roborock_box("36.990 Kč", "999 Kč"), None),
+            (roborock_box("36.99 Kč"), None), (roborock_box("36.990 Kč", name="price-Sticky-template--1__main"), None))]
+        for url, price, markup, expected in cases:
+            base = url.split("?")[0]
+            record = product(url=url, price=price)
+            record = record | {"url": base, "sku": "SYNTHETIC-1", "offers": record["offers"] | {"sku": "SYNTHETIC-1"}}
+            html = f'<link rel="canonical" href="{base}">' + page(record) + markup
+            with self.subTest(url=url, markup=markup):
+                result = extract(html, url)
+                self.assertEqual((result["status"], result.get("offer", {}).get("price")), ("extracted", price))
+                self.assertEqual(result["offer"].get("original_price"), expected)
 
     def test_datart_sale_uses_the_displayed_price_and_keeps_the_original(self):
         url = "https://www.datart.cz/synthetic.html"
