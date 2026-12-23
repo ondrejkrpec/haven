@@ -22,6 +22,9 @@ from scripts.wishlist_money import cents, usual_price, valid_price
 from scripts.wishlist_socket import PeerServer
 
 
+RESULT_TTL = 900
+
+
 class PreviewServer(PeerServer):
     def __init__(self, path, *, ingress_uid, fetcher=run_fetch_process, clock=time.monotonic, category_endpoint=None,
                  image_fetcher=run_image_process, alza_history_enabled=False, catalog_fetcher=fetch_process,
@@ -46,6 +49,7 @@ class PreviewServer(PeerServer):
         self.categories = OrderedDict()
         self.category_active = False
         self.preview_images = OrderedDict()
+        self.preview_results = OrderedDict()
         self.image_cache = OrderedDict()
         self.image_fetcher = image_fetcher
         self.catalog_fetcher = catalog_fetcher
@@ -79,6 +83,8 @@ class PreviewServer(PeerServer):
         if request["operation"] == "web.preview_image":
             data = await self.preview_image(args)
             return result | {"data": data}
+        if request["operation"] == "web.preview_result":
+            return result | {"data": self.preview_result(args)}
         if request["operation"] == "web.find_offers":
             return result | {"data": await self.find_offers(args)}
         if (request["operation"] != "web.preview" or set(args) != {"url"}
@@ -118,6 +124,11 @@ class PreviewServer(PeerServer):
         if offer["price"] is not None and not valid_price(offer["price"], offer.get("currency")):
             return result | {"data": {"status": "unavailable"}}
         data = {"status": "ready", "name": offer["name"], "price": offer["price"], "availability": offer["availability"]}
+        if len(self.preview_results) >= 64:
+            self.preview_results.popitem(last=False)
+        self.preview_results[request_id] = (self.clock() + RESULT_TTL, outcome.get("variant_url", url), {
+            "adapter": adapter, "result": {key: value for key, value in outcome.items() if key != "variant_url"}})
+        data["result_token"] = request_id
         if "original_price" in outcome:
             data["original_price"] = outcome["original_price"]
         if history := outcome.get("history"):
@@ -137,6 +148,15 @@ class PreviewServer(PeerServer):
             self.categories[request_id] = (self.clock() + 45, offer["name"])
             data["category_token"] = request_id
         return result | {"data": data}
+
+    def preview_result(self, args):
+        """Return a recent verified result once more, bound to the exact link shown in the preview."""
+        if set(args) != {"token", "url"} or not isinstance(args["token"], str) or not re.fullmatch(r"[a-f0-9]{32}", args["token"]):
+            raise ValueError("result_arguments")
+        saved = self.preview_results.get(args["token"])
+        if saved is None or self.clock() >= saved[0] or args["url"] != saved[1]:
+            return {}
+        return saved[2]
 
     def defer_host(self, host, outcome):
         delay = outcome["retry_after"]

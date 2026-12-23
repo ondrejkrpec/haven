@@ -195,6 +195,26 @@ class Application:
         except (OSError, TimeoutError, ValueError, KeyError):
             pass
 
+    def attach_preview(self, request):
+        """Replace the browser's token with the preview worker's own result. The browser never supplies a price."""
+        args = request.get("arguments")
+        if not isinstance(args, dict) or "initial" in args:
+            raise ValueError("preview_token")
+        args = dict(args)
+        token = args.pop("preview", None)
+        initial = None
+        endpoint = self.config.get("preview")
+        if endpoint is not None and token is not None:
+            try:
+                reply = self.preview_transport(endpoint, {
+                    "protocol_version": 1, "request_id": secrets.token_hex(16), "operation": "web.preview_result",
+                    "arguments": {"token": token, "url": args.get("url")}}, timeout=4)
+                initial = reply.get("data") or None if reply.get("code") == "ok" else None
+            except (OSError, TimeoutError, ValueError):
+                pass
+        # An earlier receipt still answers a retry; otherwise the domain refuses an offer without a result.
+        return request | {"arguments": args | {"initial": initial}}
+
     def find_offers(self, request):
         args = request.get("arguments")
         if (set(request) != {"protocol_version", "request_id", "operation", "arguments"}
@@ -344,13 +364,15 @@ class Application:
             elif request.get("operation") == "web.find_offers":
                 result = self.find_offers(request)
             elif request.get("operation") in OPERATIONS:
+                if request["operation"] in ("web.add", "web.add_offer"):
+                    request = self.attach_preview(request)
                 result = self.transport(self.config, request)
                 if request["operation"] == "web.add" and result.get("committed"):
                     self.offer_search_wakeup.set()
             else:
                 return respond("403 Forbidden", {"code": "denied"})
             code = {"ok": "200 OK", "needs_clarification": "200 OK", "conflict": "409 Conflict",
-                    "offer_exists": "409 Conflict", "offer_limit": "409 Conflict", "offer_unsupported": "400 Bad Request",
+                    "offer_exists": "409 Conflict", "price_required": "409 Conflict", "offer_limit": "409 Conflict", "offer_unsupported": "400 Bad Request",
                     "invalid_request": "400 Bad Request", "not_found": "404 Not Found", "denied": "403 Forbidden"}.get(result.get("code"), "503 Service Unavailable")
             return respond(code, result)
         except (ValueError, TypeError, OverflowError):

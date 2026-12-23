@@ -257,6 +257,36 @@ class Collection:
                            (current, row["job_id"]))
                 db.execute("DELETE FROM metadata WHERE key='collection_manual_job' AND value=?", (row["job_id"],))
             return {"protocol_version": 1, "code": "stale"}
+        self._store(db, row, offer, result, now)
+        return {"protocol_version": 1, "code": "ok"}
+
+    def accept_preview(self, db, offer_id, preview, now):
+        """Save the result the owner has just seen as the first check of a new offer, in its transaction."""
+        if not isinstance(preview, dict) or set(preview) != {"adapter", "result"}:
+            raise ValueError("preview_result")
+        offer = db.execute("""SELECT o.*, e.version FROM offers o JOIN entries e
+            ON e.entry_id=o.entry_id AND e.owner_id=o.owner_id
+            WHERE o.offer_id=? AND e.owner_id=?""", (offer_id, self.domain.owner_id)).fetchone()
+        host, adapter, result = offer["shop_host"], preview["adapter"], preview["result"]
+        validate_result(result)
+        if result["status"] != "ok" or not (
+                adapter == alza_history.ADAPTER if host == alza_history.SHOP and "history" in result
+                else adapter is not None and adapter == ADAPTERS.get(host)):
+            raise ValueError("preview_result")
+        row = {"job_id": uuid4().hex, "offer_id": offer_id, "adapter": adapter}
+        current = stamp(now)
+        # The job never runs, so it cannot collide with the collector's single lease.
+        db.execute("""INSERT INTO collection_jobs
+            (job_id, claim_id, attempt_id, offer_id, generation, entry_version, url_sha256, adapter,
+             started_at, expires_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed')""",
+                   (row["job_id"], uuid4().hex, uuid4().hex, offer_id, offer["collection_generation"],
+                    offer["version"], offer["url_sha256"], adapter, current, current))
+        self._store(db, row, offer, result, now)
+        if db.execute("SELECT collection_status FROM offers WHERE offer_id=?", (offer_id,)).fetchone()[0] != "ok":
+            raise ValueError("preview_result")
+
+    def _store(self, db, row, offer, result, now):
+        fingerprint, current = digest(result), stamp(now)
         validate_result(result, shop=offer["shop_host"])
         if result["status"] == "ok":
             candidate = result["offer"]
@@ -316,7 +346,6 @@ class Collection:
             retry_at = stamp(now + timedelta(seconds=result["retry_after"] or DEFAULT_RETRY_DELAY))
             db.execute("""INSERT INTO collection_hosts VALUES (?, ?) ON CONFLICT(shop_host)
                 DO UPDATE SET retry_at=MAX(retry_at, excluded.retry_at)""", (offer["shop_host"], retry_at))
-        return {"protocol_version": 1, "code": "ok"}
 
     @staticmethod
     def schedule(db, offer, result, now, *, manual=False):

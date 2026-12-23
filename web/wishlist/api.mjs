@@ -9,6 +9,7 @@ const messages = {
   conflict:'Položka se mezitím změnila. Otevři její aktuální detail a změnu zadej znovu.',
   not_found:'Položka nebo nákup už nejsou k dispozici. Obnov přehled.',
   invalid_request:'Zadané údaje nelze uložit. Zkontroluj cenu, množství a datum.',
+  price_required:'Cena z náhledu už není aktuální. Načítám ji znovu, pak položku ulož.',
   offer_exists:'Nabídka z tohoto obchodu už u položky je.',
   offer_unsupported:'Ceny z tohoto obchodu Haven zatím neumí sledovat.',
   offer_limit:'K položce lze přidat nejvýše pět alternativních nabídek.',
