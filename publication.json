@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "source_revision": "394254968e41c8ce1cd03fc6e7b19cfa9d7cbe94",
-  "checked_at_utc": "2026-12-23T15:18:52.472776+00:00",
+  "source_revision": "1beb4c88d1950e718ed87a833ac95831eae1c5be",
+  "checked_at_utc": "2026-12-23T17:00:21.486393+00:00",
   "files": [
     {
       "path": "_/css/site.css",
@@ -237,7 +237,11 @@
     },
     {
       "path": "haven/adr/0022-wishlist-shopify-storefront-api.html",
-      "sha256": "c90fa7b3b15fbf90d5cffe21ac52fab8524a23bbe8954c02e32663eb2a23c6e9"
+      "sha256": "1c9cfe27e630b26131d3783986af88c3a94db26a72df347944e2d49623d5334a"
+    },
+    {
+      "path": "haven/adr/0023-wishlist-shopify-recognition.html",
+      "sha256": "7704d93a9c45c6722d93a254f97ce2deec949e51bf53a016fd4f36491a078743"
     },
     {
       "path": "haven/architecture.html",
@@ -361,7 +365,7 @@
     },
     {
       "path": "haven/wishlist-collection.html",
-      "sha256": "77785e992bc2294ae186350ddd555c8267eca5823169373086677b36bdc3855a"
+      "sha256": "b4407d4ee890ad1dc62b930cea154606644aa17ddd6f856f86d8e2e8029e3d4e"
     },
     {
       "path": "haven/wishlist-design.html",
@@ -393,7 +397,7 @@
     },
     {
       "path": "haven/wishlist-web.html",
-      "sha256": "4c86f7a0d0c1de00f85d7fe46da832fba4ebef0edb240c9983e1875e228f6b73"
+      "sha256": "68ad23a2c8afa7e0ccbc633b0b71ee66d9e556b27b001d50973d88f3d9e4f8da"
     },
     {
       "path": "index.html",

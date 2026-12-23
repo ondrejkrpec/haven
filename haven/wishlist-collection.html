@@ -580,8 +580,8 @@
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Other hosts</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Unsupported</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Keep the entry and record unsupported without network access.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>shopify-storefront-v1</code> or unsupported</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">A shop recorded as Shopify uses the shared adapter, see <a href="#shopify">Shopify shops</a>. Otherwise keep the entry and record unsupported without network access.</p></td>
 </tr>
 </tbody>
 </table>
@@ -657,8 +657,38 @@
 <div class="paragraph">
 <p>A refusal, <code>Retry-After</code> and the API&#8217;s own <code>THROTTLED</code> answer postpone further requests to that shop. No other client is tried. Shopify applies its strictest limits to unsigned automated clients. <a href="https://shopify.dev/docs/api/usage/web-bot-auth">Web Bot Auth</a> signatures would raise them and could be added to this one request if the limits become a problem.</p>
 </div>
+<div class="sect2">
+<h3 id="_shops_outside_the_list"><a class="anchor" href="#_shops_outside_the_list"></a>Shops outside the list</h3>
 <div class="paragraph">
-<p>To add a shop on the platform:</p>
+<p>A shop on the platform does not need to be listed to be tracked. When the owner pastes a product link from an unknown shop, the preview worker sends the same single API request to that shop. The shop is recognized when it answers with a verified CZK price for the product. Anything else, including a refusal, another currency or a page that is not on Shopify, is reported as an unsupported shop. <a href="adr/0023-wishlist-shopify-recognition.html" class="xref page">ADR 0023</a> records the boundaries.</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>Only a link in the form <code>/products/&lt;name&gt;</code>, optionally within a collection, triggers the request. It goes over HTTPS to a public address, under the same DNS and TLS checks as other reads. The shop&#8217;s page is not downloaded.</p>
+</li>
+<li>
+<p>Saving the previewed offer records the shop in the wishlist database, and daily collection reads it from then on. A preview alone records nothing.</p>
+</li>
+<li>
+<p>A link sent to Nora does not trigger recognition. Once the shop has been recorded, links from it are collected too.</p>
+</li>
+<li>
+<p>Photos load only from <code>cdn.shopify.com</code>.</p>
+</li>
+<li>
+<p>These shops do not take part in the search for other offers, and monitoring counts them together as <code>other</code>.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p><code>fabini.cz</code> and <code>www.roborock.cz</code> answer as well. The preview changes such a link to the listed host, so each shop is tracked under one name.</p>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_listing_a_shop"><a class="anchor" href="#_listing_a_shop"></a>Listing a shop</h3>
+<div class="paragraph">
+<p>Listing adds a shop to the search for other offers by barcode and gives it its own monitoring row:</p>
 </div>
 <div class="olist arabic">
 <ol class="arabic">
@@ -678,6 +708,7 @@
 </div>
 <div class="paragraph">
 <p>Upgrading from a release with <code>haven_wishlist_fabini_browser_enabled</code> or <code>haven_wishlist_roborock_browser_enabled</code>: remove both variables. The web playbook drops the old browser endpoints from the collector configuration while the browser remains enabled for Vilgain or Alza stock. Without those two, remove <code>fabini_browser</code> and <code>roborock_browser</code> from <code>/etc/haven-wishlist-collector/config.json</code> during the upgrade.</p>
+</div>
 </div>
 </div>
 </div>
