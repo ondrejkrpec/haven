@@ -71,6 +71,54 @@ class WebDomainTests(unittest.TestCase):
                                             "job": admitted["job"], "result": result})["code"], "ok")
         return admitted["job"]["offer_id"]
 
+    def previewed(self, price="640.00", **extra):
+        return {"adapter": "momenti-microdata-v1", "result": {
+            "status": "ok", "reason": "structured_offer_candidate" if price else "source_out_of_stock",
+            "http_status": 200, "retry_after": 0, "offer": {
+                "name": "Synthetic", "sku": "1", "price": price, "currency": "CZK" if price else None,
+                "availability": "in_stock" if price else "out_of_stock", "conditions_verification": "not_verified"}, **extra}}
+
+    def test_added_item_starts_with_the_previewed_price_or_is_refused(self):
+        self.add()
+        # The collector may hold its single lease on another item at that moment.
+        Collection(self.domain).handle({"protocol_version": 1, "operation": "collection.claim", "claim_id": uuid4().hex})
+        args, request_id = {"url": "https://www.momenti.cz/second/"}, uuid4().hex
+        refused = self.call("add", args | {"initial": None}, request_id)
+        self.assertEqual((refused["code"], refused["committed"]), ("price_required", False))
+        for bad in (self.previewed() | {"adapter": "fabini-jsonld-v1"}, self.previewed("0.00"), {"adapter": None},
+                    {"adapter": "momenti-microdata-v1", "result": {"status": "failed", "reason": "network_failed",
+                                                                 "http_status": None, "retry_after": 0}}):
+            self.assertEqual(self.call("add", args | {"initial": bad})["code"], "invalid_request")
+        self.assertEqual(self.domain.store.db.execute("SELECT count(*) FROM entries").fetchone()[0], 1)
+        added = self.call("add", args | {"initial": self.previewed(original_price="800.00")}, request_id)
+        self.assertEqual(added["code"], "ok", added)
+        entry = added["data"]["entry"]
+        offer = self.get(entry)["offers"][0]
+        self.assertEqual((entry["collection_status"], offer["current_price_cents"], offer["original_price_cents"]),
+                         ("ok", 64000, 80000))
+        self.assertEqual(datetime.fromisoformat(entry["next_collection_at"]), self.now + timedelta(days=1))
+        # A lost response is repeated without the short-lived result.
+        self.assertEqual(self.call("add", args | {"initial": None}, request_id), added)
+        soldout = self.call("add", {"url": "https://www.momenti.cz/third/", "initial": self.previewed(None)})["data"]["entry"]
+        offer = self.get(soldout)["offers"][0]
+        self.assertEqual((offer["availability"], offer["status"], offer["current_price_cents"]), ("out_of_stock", "ok", None))
+        self.assertEqual(self.domain.store.db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_alternative_and_alza_history_are_saved_with_the_offer(self):
+        entry = self.add()
+        self.observe("700.00")
+        today = self.now.date()
+        history = [[(today - timedelta(days=days)).isoformat(), "269.00" if days > 4 else "202.00"] for days in range(20, -1, -1)]
+        result = self.previewed("202.00", history=history, original_price="269.00")["result"]
+        result["offer"].update(sku="100000000", availability="in_stock")
+        added = self.change("add_offer", entry, url="https://www.alza.cz/synthetic-d100000000.htm", same_variant=True,
+                            initial={"adapter": "alza-history-v1", "result": result})
+        self.assertEqual(added["code"], "ok", added)
+        current = self.get(entry)
+        offer = next(offer for offer in current["offers"] if offer["id"] == added["data"]["offer_id"])
+        self.assertEqual((offer["current_price_cents"], offer["original_price_cents"]), (20200, 26900))
+        self.assertEqual((current["overview_offer"]["usual_price_cents"], current["overview_offer"]["usual_days"]), (26900, 21))
+
     def test_duplicates_require_verified_gtin_and_an_unattached_shop(self):
         entry = self.add()
         details = {"url": "https://www.ifantazie.cz/synthetic/", "gtin": "5711173337859"}

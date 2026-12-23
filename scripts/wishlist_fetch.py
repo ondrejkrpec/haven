@@ -58,13 +58,14 @@ def offer_result(candidate, adapter, host, *, retry_after=0, preview=False, iden
     result = {"status": "ok", "reason": reason, "http_status": 200, "retry_after": retry_after, "offer": offer}
     picture = offer.pop("image_url", None) or candidate.get("image_url")
     gtin = offer.pop("gtin", None)
+    original = offer.pop("original_price", None) or candidate.get("original_price")
     if identify and adapter == FLAMARO_ADAPTER and (article := offer.pop("weber_article", None)):
         gtin, manufacturer_retry = fetch_weber_gtin(article)
         result["retry_after"] = max(retry_after, manufacturer_retry)
     if picture:
         result["image_url"] = picture
-    if valid_original(candidate.get("original_price"), offer["price"]):
-        result["original_price"] = candidate["original_price"]
+    if valid_original(original, offer["price"]):
+        result["original_price"] = original
     validate_result(result, shop=host)
     if preview and "variant_url" in candidate:
         result["variant_url"] = candidate["variant_url"]

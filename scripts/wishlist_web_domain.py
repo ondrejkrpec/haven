@@ -447,6 +447,11 @@ class WebApplication:
                 raise ValueError("web_request")
             request_id = digest(["web", self.domain.owner_id, request["request_id"]])
             operation, args = request["operation"][4:], request["arguments"]
+            # The gateway attaches the result behind the preview. It is evidence, not part of the owner's command.
+            priced = operation in ("add", "add_offer") and "initial" in args
+            if priced:
+                args = dict(args)
+                initial = args.pop("initial")
             read = operation in ("list", "get", "history", "purchases", "statistics", "photo", "notifications", "offer_search_source")
             with self.domain.store.transaction() as db:
                 if read:
@@ -467,7 +472,11 @@ class WebApplication:
                 fingerprint = digest({"operation": operation, "arguments": args})
                 if previous:
                     return json.loads(previous["response"]) if previous["fingerprint"] == fingerprint else self.domain.response(request_id, "conflict")
+                if priced and initial is None:
+                    return self.domain.response(request_id, "price_required")
                 result = self.change(db, request_id, operation, args)
+                if priced and result["committed"]:
+                    self.save_preview(db, result, initial)
                 if result["committed"]:
                     db.execute("""INSERT INTO events (owner_id,entry_id,request_id,operation,entry_version,occurred_at)
                         VALUES (?,?,?,?,?,?)""", (self.domain.owner_id, result["entry_id"], request_id, "web." + operation,
@@ -596,6 +605,14 @@ class WebApplication:
         if result.get("data", {}).get("entry"):
             result["data"]["entry"] = self.project(db, result["data"]["entry"])
         return result
+
+    def save_preview(self, db, result, initial):
+        from scripts.wishlist_collection import Collection
+
+        offer_id = result["data"].get("offer_id") or self.domain._entry(db, result["entry_id"])["offer_id"]
+        Collection(self.domain).accept_preview(db, offer_id, initial, self.domain.clock())
+        if "entry" in result["data"]:
+            result["data"]["entry"] = self.project(db, self.domain._entry(db, result["entry_id"]))
 
     def change_offer(self, db, request_id, operation, args, entry):
         if not self.domain.store.multiple_offers or entry["state"] != "active":

@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from scripts import wishlist_alza_history as alza_history, wishlist_fetch as fetch
+from scripts.wishlist_extract import extract
 from scripts.wishlist_collector import run_fetch
 from tests.test_wishlist_extract import page, product
 
@@ -369,6 +370,76 @@ class FetchTests(unittest.TestCase):
                     result = fetch.fetch(VILGAIN_VARIANT, fetch.VILGAIN_ADAPTER, preview=preview)
                 self.assertEqual(result["offer"]["price"], "249.90")
                 self.assertEqual(result.get("original_price"), expected)
+
+    def test_shop_original_price_comes_from_the_box_of_the_verified_price(self):
+        def shoptet(url, box):
+            return shoptet_page(url).replace(b"</main>", box.encode() + b"</main>")
+
+        def box(original, current="249,90 Kč"):
+            return (f'<div class="p-final-price-wrapper"><span class="price-standard"><span>{original}</span></span>'
+                    f'<strong class="price-final"><span class="price-final-holder">{current}</span></strong></div>')
+
+        related = '<div class="product"><span class="price-standard">999 Kč</span></div>'
+        cases = []
+        for shop, adapter in (("www.momenti.cz", "momenti-microdata-v1"), ("www.ifantazie.cz", "ifantazie-microdata-v1")):
+            url = f"https://{shop}/synthetic/"
+            cases += [(url, adapter, shoptet(url, markup), expected) for markup, expected in (
+                (box("1&nbsp;299 Kč") + related, "1299.00"), (related, None), (box("199 Kč"), None),
+                (box("299 Kč", "199 Kč"), None), (box("od 299 Kč"), None), (box("299 Kč") * 2, None))]
+        cases += [(FLAMARO_URL, fetch.FLAMARO_ADAPTER, flamaro_page(), "399.00"),
+                  (FLAMARO_URL, fetch.FLAMARO_ADAPTER, flamaro_page().replace(b"<s>399", b"<s>199"), None)]
+        for url, adapter, html, expected in cases:
+            with self.subTest(url=url, expected=expected), self.responses((200, {"Content-Type": "text/html"}, html)):
+                result = fetch.fetch(url, adapter)
+                self.assertEqual(result["offer"]["price"], "249.90")
+                self.assertEqual(result.get("original_price"), expected)
+
+    def test_shopify_original_price_comes_from_the_main_product_only(self):
+        fabini = "https://www.fabini.cz/products/synthetic?variant=123456"
+        roborock = "https://roborock.cz/products/synthetic?variant=123456"
+
+        def fabini_box(original, current="249,90 Kč"):
+            return (f'<div class="fabini-price-display__prices"><p class="fabini-price-display__compare">{original}</p>'
+                    f'<p class="fabini-price-display__price">{current}</p></div>')
+
+        def roborock_box(original, current="1.249,90 Kč", state="price--on-sale", name="price-template--1__main"):
+            return (f'<div id="{name}"><div class="price {state}"><div class="price__regular">'
+                    f'<span class="price-item--regular">{current}</span></div><div class="price__sale">'
+                    f'<s class="price-item--regular">{original}</s><span class="price-item--sale">{current}</span></div></div></div>')
+
+        card = '<span class="compare-at-price">9 999 Kč</span>'
+        cases = [(fabini, "249.90", markup, expected) for markup, expected in (
+            (fabini_box("2&nbsp;147 Kč") + card, "2147.00"), (card, None), (fabini_box("199 Kč"), None),
+            (fabini_box("299 Kč", "199 Kč"), None), (fabini_box("299 Kč") * 2, None))]
+        cases += [(roborock, "1249.90", markup, expected) for markup, expected in (
+            (roborock_box("36.990 Kč") + roborock_box("9.999 Kč", name="price-Sticky-template--1__main"), "36990.00"),
+            (roborock_box("36.990 Kč", state=""), None), (roborock_box("36.990 Kč", "999 Kč"), None),
+            (roborock_box("36.99 Kč"), None), (roborock_box("36.990 Kč", name="price-Sticky-template--1__main"), None))]
+        for url, price, markup, expected in cases:
+            base = url.split("?")[0]
+            record = product(url=url, price=price)
+            record = record | {"url": base, "sku": "SYNTHETIC-1", "offers": record["offers"] | {"sku": "SYNTHETIC-1"}}
+            html = f'<link rel="canonical" href="{base}">' + page(record) + markup
+            with self.subTest(url=url, markup=markup):
+                result = extract(html, url)
+                self.assertEqual((result["status"], result.get("offer", {}).get("price")), ("extracted", price))
+                self.assertEqual(result["offer"].get("original_price"), expected)
+
+    def test_datart_sale_uses_the_displayed_price_and_keeps_the_original(self):
+        url = "https://www.datart.cz/synthetic.html"
+        strike = ('<span class="cut-price--strike"><span class="sr-only">Nejnižší cena za posledních 30 dní.</span>'
+                  ' 1&nbsp;499 Kč</span>').encode()
+        html = datart_page(url)
+        self.assertEqual(html.count(b'"price": "1249.90"'), 1)
+        sale = html.replace(b'"price": "1249.90"', b'"price": "1499.00", "salePrice": "1249.90"')
+        marker = b'<div data-qa="actual-price">'
+        for page_html, price, original in ((sale.replace(marker, strike + marker, 1), "1249.90", "1499.00"),
+                                           (sale, "1249.90", None), (html, "1249.90", None),
+                                           (html.replace(b'"price": "1249.90"', b'"price": "1249.90", "salePrice": "999"'), None, None)):
+            with self.responses((200, {"Content-Type": "text/html"}, page_html)):
+                result = fetch.fetch(url, fetch.DATART_ADAPTER)
+            self.assertEqual(result.get("offer", {}).get("price"), price)
+            self.assertEqual(result.get("original_price"), original)
 
     def test_alza_original_price_must_describe_the_current_day(self):
         url = "https://www.alza.cz/maxi/synthetic-d100000000.htm"

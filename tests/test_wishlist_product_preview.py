@@ -264,7 +264,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
                 result = await asyncio.to_thread(exchange, endpoint, request(url))
                 self.assertFalse(result["committed"])
                 self.assertEqual(result["data"], {"status": "ready", "name": "Syntetický produkt",
-                                                  "price": None, "availability": "out_of_stock"})
+                                                  "price": None, "availability": "out_of_stock", "result_token": "1" * 32})
                 fetcher.assert_awaited_once_with({"url": url, "adapter": "intimissimi-public-price-v1"},
                                                 timeout=8, preview=True)
                 server.ingress_uid = os.getuid() + 1
@@ -338,11 +338,36 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         result = await server.respond(request(url))
         self.assertFalse(result["committed"])
         self.assertEqual(result["data"], {"status": "ready", "name": "Syntetický produkt", "price": "127.00",
-                                          "availability": "unknown", "original_price": "169.00",
+                                          "availability": "unknown", "original_price": "169.00", "result_token": "1" * 32,
                                           "usual_price_cents": 12700, "usual_days": 1, "image": "/wishlist/api/image/p/" + "1" * 32})
         fetcher.assert_awaited_once_with({"url": url, "adapter": "alza-history-v1"}, timeout=8, preview=True)
         self.assertEqual(image_content(await server.preview_image({"token": "1" * 32})), (b64decode(PNG), "image/png"))
         images.assert_awaited_once_with({"shop": "www.alza.cz", "url": picture}, timeout=3)
+
+    async def test_preview_result_is_bound_to_the_shown_link_and_expires(self):
+        url = "https://www.momenti.cz/synthetic/"
+        outcome = {"status": "ok", "reason": "structured_offer_candidate", "http_status": 200, "retry_after": 0,
+                   "offer": {"name": "Synthetic", "sku": "1", "price": "12.00", "currency": "CZK",
+                             "availability": "in_stock", "conditions_verification": "not_verified"}}
+        clock = [100]
+        server = PreviewServer("/tmp/not-used.sock", ingress_uid=1000, clock=lambda: clock[0],
+                               fetcher=AsyncMock(return_value=outcome | {"variant_url": url + "exact/"}))
+
+        async def saved(link, token="1" * 32):
+            reply = await server.respond(request(url) | {"operation": "web.preview_result",
+                                                         "arguments": {"token": token, "url": link}})
+            return reply["data"]
+
+        self.assertEqual((await server.respond(request(url)))["data"]["result_token"], "1" * 32)
+        expected = {"adapter": "momenti-microdata-v1", "result": outcome}
+        self.assertEqual(await saved(url + "exact/"), expected)
+        self.assertEqual(await saved(url + "exact/"), expected)
+        self.assertEqual(await saved(url), {})
+        self.assertEqual(await saved(url + "exact/", "2" * 32), {})
+        clock[0] += 900
+        self.assertEqual(await saved(url + "exact/"), {})
+        with self.assertRaisesRegex(ValueError, "result_arguments"):
+            await saved(url, "short")
 
     async def test_address_admission_and_shop_retry_after(self):
         fetcher = AsyncMock(return_value={"status": "blocked", "http_status": 429, "retry_after": 180})

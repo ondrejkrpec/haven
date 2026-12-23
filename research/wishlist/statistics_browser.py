@@ -54,9 +54,15 @@ async def fixture_offer(payload, *, identify=False, **_):
     name = "Rozpoznaný testovací produkt"
     if payload["url"].endswith("/synthetic-preview"):
         name = "Testovací pánev, ø 26 cm - vícevrstvá nerezová pánev s nepřilnavým keramickým povrchem"
-    return {"status": "ok", "http_status": 200, "retry_after": 0,
+    if payload["url"].endswith("/synthetic-confirm"):
+        return {"status": "ok", "reason": "structured_offer_candidate", "http_status": 200, "retry_after": 0,
+                "original_price": "800.00", "offer": {
+                    "name": name, "sku": "EXAMPLE-2", "price": "640.00", "currency": "CZK",
+                    "availability": "in_stock", "conditions_verification": "not_verified"}}
+    return {"status": "ok", "reason": "source_out_of_stock", "http_status": 200, "retry_after": 0,
             **({"image_url": "https://www.intimissimi.com/synthetic.png"} if payload["url"].endswith("/synthetic-preview") else {}),
-            "offer": {"name": name, "price": None, "availability": "out_of_stock"}}
+            "offer": {"name": name, "sku": "EXAMPLE-3", "price": None, "currency": None, "availability": "out_of_stock",
+                      "conditions_verification": "not_verified"}}
 
 
 async def fixture_category(_):
@@ -222,7 +228,7 @@ def check_offer_choice(context, origin, root, output, audit, errors):
                     expect(rows.nth(0)).to_contain_text("fabini.cz")
                     expect(rows.nth(1)).to_contain_text("kulina.cz")
                     expect(rows.nth(4)).to_contain_text("Původní obchod")
-                    expect(rows.nth(5)).to_contain_text("Nedostupné")
+                    expect(rows.nth(5)).to_contain_text("Vyprodáno")
                     assert rows.nth(5).bounding_box()["y"] < page.locator("#price-history-title").bounding_box()["y"]
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                     audit(f"six-shops-{width}", page)
@@ -260,7 +266,7 @@ def check_usual_price(context, origin, root, output, audit, errors):
                         "protocol_version": 1, "operation": "web.add", "request_id": uuid4().hex,
                         "arguments": {"url": f"https://{shops[key]}/synthetic-{key}/", "details": {
                             "label": label, "category": "home", "purchase_mode": "recurring"}}})["entry_id"]
-                original = {"191.00": "239.00", "2209.00": "2599.00"}.get(value)
+                original = {"191.00": "239.00", "2209.00": "2599.00", "450.00": "600.00"}.get(value)
                 observe(collection, *(value if isinstance(value, tuple) else (value,)), original=original)
             now += timedelta(days=1)
         now -= timedelta(days=1)
@@ -269,11 +275,12 @@ def check_usual_price(context, origin, root, output, audit, errors):
         rows = {key: page.locator(".product-row", has_text=label) for key, (label, _) in series.items()}
         expect(rows["lasting"].locator(".price-change.drop")).to_have_text(re.compile("20 % pod obvyklou"))
         expect(rows["settled"].locator(".price-change")).to_have_count(0)
-        expect(rows["settled"].locator(".product-price")).to_contain_text(re.compile(r"Obchod: sleva z 2\s599"))
-        expect(rows["lasting"].locator(".product-price")).not_to_contain_text("Obchod")
+        expect(rows["settled"].locator(".product-price")).to_have_text(re.compile(r"^\s*2\s209\sKč\s*$"))
         expect(rows["dearer"].locator(".price-change.rise")).to_have_text(re.compile("40 % nad obvyklou"))
         expect(rows["soldout"].locator(".price-change")).to_have_count(0)
-        expect(rows["new"].locator(".price-change.drop")).to_contain_text("49 Kč")
+        expect(rows["soldout"].locator(".product-price")).to_have_text(re.compile(r"^\s*Vyprodáno\s*$"))
+        expect(rows["soldout"].locator(".stock")).to_have_count(0)
+        expect(rows["new"].locator(".price-change.drop")).to_have_text(re.compile(r"Sleva 25 % z 600"))
         page.locator('[data-event="rise"]').click()
         expect(rows["dearer"].locator(".price-change.rise")).to_contain_text("120 Kč")
         page.locator('[data-event="rise"]').click()
@@ -293,10 +300,8 @@ def check_usual_price(context, origin, root, output, audit, errors):
             else:
                 expect(page.locator(".detail-quote .price-change")).to_have_count(0)
             claim = page.locator(".detail-quote .shop-claim")
-            if key == "new":
-                expect(claim).to_have_count(0)
-            else:
-                expect(claim).to_contain_text(re.compile(r"20 % z 239" if key == "lasting" else r"15 % z 2\s599.*Obvyklá cena je 2\s209"))
+            expect(claim).to_contain_text(re.compile({"lasting": r"20 % z 239", "new": r"25 % z 600",
+                                                      "settled": r"15 % z 2\s599.*Obvyklá cena je 2\s209"}[key]))
             page.screenshot(path=str(output / f"wishlist-usual-{key}.png"), animations="disabled")
         page.goto(origin + "/wishlist/items/" + items["soldout"])
         expect(page.locator(".history-stats")).to_contain_text("100")
@@ -624,7 +629,10 @@ def main():
                     expect(page.locator("#purchase-statistics")).to_have_count(0)
                     expect(page.locator(".summary-card")).to_have_count(0)
                     expect(page.get_by_text("Znovu skladem")).to_be_visible()
+                    expect(page.get_by_text("Zlevnilo o")).to_have_count(0)
+                    page.locator('[data-event="drop"]').click()
                     expect(page.get_by_text("Zlevnilo o")).to_be_visible()
+                    page.locator('[data-event="drop"]').click()
                     heading = page.locator(".group-heading").filter(has_text="Domácnost")
                     expect(heading).to_have_text("Domácnost")
                     if page.evaluate("CSS.supports('selector(details::details-content)')"):
@@ -826,6 +834,8 @@ def main():
                                 path=str(args.output / f"wishlist-offer-discovery-{width}.png"))
                     audit("offer-discovery-mobile")
                     add_result = results.get_by_role("button", name="Přidat nabídku z ifantazie.cz")
+                    # The search has just read this shop, which starts the two-second spacing.
+                    page.wait_for_timeout(2100)
                     add_result.click()
                     expect(page.locator("#field-url")).to_have_value("https://www.ifantazie.cz/synthetic-discovery/")
                     confirmation = page.get_by_role("checkbox", name="Je to stejná varianta produktu.")
@@ -980,16 +990,8 @@ def main():
                     page.locator("#editor-form").evaluate("(form) => form.requestSubmit()")
                     page.clock.run_for(500)
                     expect(page.locator("#product-preview")).to_have_attribute("data-state", "unavailable")
-                    expect(page.locator("#preview-action")).to_have_text("Zkusit náhled znovu")
-                    if custom_select:
-                        category = page.get_by_role("combobox", name="Kategorie").last
-                        category.focus()
-                        page.keyboard.press("Space")
-                        assert category.evaluate("(el) => el.matches(':open')")
-                        page.keyboard.press("Escape")
-                        assert not category.evaluate("(el) => el.matches(':open')")
-                        expect(category).to_be_focused()
-                        expect(page.locator("#editor")).to_be_visible()
+                    expect(page.locator("#preview-action")).to_have_text("Zkusit znovu")
+                    expect(page.locator("#add-category")).not_to_be_visible()
                     url.fill("https://www.intimissimi.com/cz/product/synthetic-preview")
                     page.clock.run_for(500)
                     expect(page.locator("#product-preview")).to_have_attribute("data-state", "ready")
@@ -1002,6 +1004,15 @@ def main():
                     expect(page.locator("#visible-count")).to_have_text("3")
                     audit("add-ready")
                     page.screenshot(path=str(args.output / "wishlist-product-preview-mobile.png"), animations="disabled")
+                    if custom_select:
+                        category = page.get_by_role("combobox", name="Kategorie").last
+                        category.focus()
+                        page.keyboard.press("Space")
+                        assert category.evaluate("(el) => el.matches(':open')")
+                        page.keyboard.press("Escape")
+                        assert not category.evaluate("(el) => el.matches(':open')")
+                        expect(category).to_be_focused()
+                        expect(page.locator("#editor")).to_be_visible()
                     page.locator(".extra-fields summary").click()
                     if page.evaluate("CSS.supports('selector(details::details-content)')"):
                         assert page.locator(".extra-fields").evaluate(
@@ -1053,12 +1064,19 @@ def main():
                     page.evaluate("window.releaseOldPreview()")
                     page.clock.run_for(100)
                     expect(page.locator("#product-preview")).to_have_attribute("data-state", "unsupported")
+                    # A link without a verified price or sold-out state cannot be saved.
+                    expect(page.locator("#editor-submit")).to_be_disabled()
+                    page.locator("#editor-form").evaluate("(form) => form.requestSubmit()")
+                    assert "web.add" not in operations
+                    url.fill("https://www.datart.cz/synthetic-own-name.html")
+                    page.clock.run_for(500)
+                    expect(page.locator("#product-preview")).to_have_attribute("data-state", "ready")
                     expect(name).to_have_value("Vlastní název položky")
                     expect(category).to_have_value("Dárky")
                     page.locator("#editor-submit").click()
                     expect(page.locator("#editor")).not_to_be_visible()
                     expect(page.locator("#detail")).to_be_visible()
-                    expect(page.locator("#detail-content")).to_contain_text("Odkaz je uložený")
+                    expect(page.locator("#detail-content")).to_contain_text("Vyprodáno")
                     expect(page.locator("#detail-title")).to_have_text("Vlastní název položky")
                     expect(page.locator("#detail .detail-product .context-label")).to_contain_text("Dárky")
                     page.keyboard.press("Escape")
@@ -1070,8 +1088,13 @@ def main():
                     assert operations.count("web.add") == 1
                     page.locator("#editor-submit").click()
                     expect(page.locator("#detail-title")).to_have_text("Rozpoznaný testovací produkt")
+                    expect(page.locator(".detail-quote")).to_contain_text("640")
                     page.keyboard.press("Escape")
                     expect(page.locator("#visible-count")).to_have_text("5")
+                    expect(page.locator(".product-row", has_text="Vlastní název položky").locator(".product-price")).to_have_text(
+                        re.compile(r"^\s*Vyprodáno\s*$"))
+                    expect(page.locator(".product-row", has_text="Rozpoznaný testovací produkt").locator(".price-change")).to_have_text(
+                        re.compile(r"Sleva 20 % z 800"))
                     page.locator("#add-button").click()
                     page.wait_for_timeout(2100)
                     url.fill("https://www.intimissimi.com/cz/product/synthetic-TOP100.html?dwvar_TOP100_Z_COL_INTU=123A")
@@ -1106,9 +1129,7 @@ def main():
                     page.wait_for_timeout(2100)
                     url.fill("https://www.momenti.cz/skip-focus")
                     page.clock.run_for(500)
-                    skip = page.get_by_role("button", name="Přeskočit náhled")
-                    expect(skip).to_be_visible()
-                    skip.focus()
+                    expect(page.locator("#preview-action")).not_to_be_visible()
                     page.wait_for_function("() => Boolean(window.finishPreview)")
                     page.evaluate("window.finishPreview()")
                     page.wait_for_function("() => Boolean(window.finishCategory)")
@@ -1123,7 +1144,6 @@ def main():
                     page.evaluate("window.finishCategory()")
                     expect(page.locator("#preview-skeleton")).not_to_be_visible()
                     expect(page.locator("#product-preview")).to_have_attribute("data-state", "ready")
-                    expect(disclosure).to_be_focused()
                     expect(category).to_have_value("Domácnost")
                     expect(page.locator("#editor-submit")).to_be_enabled()
                     category.select_option("Dárky")

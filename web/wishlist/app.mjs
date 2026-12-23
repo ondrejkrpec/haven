@@ -77,7 +77,7 @@ function settleThumbnail(event) {
 }
 document.addEventListener('load', settleThumbnail, true);
 document.addEventListener('error', settleThumbnail, true);
-const stock = value => ({in_stock:'Skladem',out_of_stock:'Nedostupné',unknown:'Neověřená dostupnost',preorder:'Předobjednávka',backorder:'Na objednávku',limited:'Omezená dostupnost',discontinued:'Prodej ukončen'}[value] || 'Neověřená dostupnost');
+const stock = value => ({in_stock:'Skladem',out_of_stock:'Vyprodáno',unknown:'Neověřená dostupnost',preorder:'Předobjednávka',backorder:'Na objednávku',limited:'Omezená dostupnost',discontinued:'Prodej ukončen'}[value] || 'Neověřená dostupnost');
 const storageKey = 'haven.wishlist.preview.v1';
 let state, lastSaved = null;
 if (live) state = {version:1,entries:[]};
@@ -99,7 +99,7 @@ let eventFilter = '', detailError = null, editorReturn = null, formBusy = false,
 let listPhotoWait;
 let editorInitialValues;
 let previewTimer, previewRequest, suggestedName = '', suggestedCategory = '';
-let duplicatePreview = null;
+let duplicatePreview = null, savedPreview = null;
 const pendingActions = new Map(), refreshing = new Set();
 let toastReturn, highlightedId, highlightTimer;
 let watchDraft = null, watchView = null, watchErrors = {}, watchRequests = {}, watchBusy = null;
@@ -300,6 +300,13 @@ function usualComparison(usual, compact = false) {
     <span>${Math.round(Math.abs(usual.percentage))} % ${below ? 'pod' : 'nad'} obvyklou${compact ? '<span class="sr-only"> cenou</span>' : ` cenou ${money(usual.cents)}`}</span></span>`;
 }
 
+/** Until enough days are measured, the shop's own reference is the best evidence of a sale. */
+function saleSignal(claim, usual) {
+  if (usual?.known || !claim?.notable) return '';
+  return `<span class="price-change usual drop">${icon('priceDown')}
+    <span>Sleva ${Math.round(claim.percentage)} % z ${money(claim.original)}</span></span>`;
+}
+
 function claimedDiscount(claim, usual) {
   if (!claim) return '';
   return `<p class="shop-claim">Obchod uvádí slevu ${Math.round(claim.percentage)} % z ${money(claim.original)}.${
@@ -321,8 +328,9 @@ function row(entry, measured) {
   const type = entry.removedAt ? 'restore' : entry.state === 'active' ? 'purchase' : null;
   const actionLabel = type === 'restore' ? 'Obnovit' : 'Zapsat nákup';
   const knownOnly = price != null && current == null;
-  // Explain the movement filter, and cover items whose usual price is not known yet.
-  const movement = ['drop', 'rise'].includes(eventFilter) || !usual?.known ? priceChange(change, true) : '';
+  const soldOut = verifiedStock(source) && source.availability === 'out_of_stock';
+  // The movement filter selects rows by the last seven days, so its rows show that change.
+  const movement = ['drop', 'rise'].includes(eventFilter) ? priceChange(change, true) : '';
   const status = knownOnly ? `Poslední známá <time datetime="${escape(priceAt)}">${date(priceAt)}</time>` :
     source.collection === 'pending' ? 'Čeká na kontrolu' :
     source.collection === 'unsupported' ? 'Obchod bez sledování' : price == null ? 'Cena není k dispozici' : '';
@@ -332,13 +340,13 @@ function row(entry, measured) {
       ${failedCheck(source) ? '<span aria-hidden="true"> ⚠</span><span class="sr-only"> Kontrola ceny se nepodařila</span>' : ''}</span></a>
     <div class="item-meta">
       <a href="${escape(source.url)}" data-shop="${id}" target="_blank" rel="noopener noreferrer">${escape(shop)}</a>
-      ${availability(source, stockChange, true)}
+      ${soldOut ? '' : availability(source, stockChange, true)}
       ${days ? `<button type="button" class="text-button mute-button" data-action="unmute" data-id="${id}" aria-label="Obnovit upozornění pro ${name}; pozastavena ještě ${days} dní">Ztlumeno · ${days} d</button>` : ''}
     </div>
     <div class="product-price">
+      ${soldOut ? '<strong class="price is-stale">Vyprodáno</strong>' : `
       ${price == null ? '' : `<strong class="price${knownOnly ? ' is-stale' : ''}">${money(price)}</strong>`}
-      ${status ? `<span class="subtext">${status}</span>` : movement || usualComparison(usual, true) ||
-        (claim ? `<span class="subtext">Obchod: sleva z ${money(claim.original)}</span>` : '')}
+      ${status ? `<span class="subtext">${status}</span>` : movement || usualComparison(usual, true) || saleSignal(claim, usual)}`}
     </div>
     <div class="row-actions">
       ${type ? `<button type="button" class="row-action icon-button" data-action="${type}" data-id="${id}"
@@ -1203,7 +1211,9 @@ function showPreview(status, message, product = null, variants = []) {
   duplicates.innerHTML = duplicatePreview ? `<p>Stejná varianta už je ve wishlistu.</p><div class="form-actions">
     ${product.duplicates.map(({entry_id, label, shop_host}) => `<button type="button" class="text-button"
       data-action="attach-duplicate" data-id="${escape(entry_id)}">Připojit k ${escape(label || product.name)} · ${escape(shop_host)}</button>`).join('')}</div>` : '';
-  const canSave = status === 'ready' || (!alternative && ['unsupported', 'retry_later', 'unavailable', 'manual'].includes(status));
+  // Every saved offer starts with the price or sold-out state shown here.
+  const canSave = status === 'ready';
+  savedPreview = canSave ? {token:product.result_token, url:product.url} : null;
   const extra = $('#editor-fields .extra-fields'), submit = $('#editor-submit');
   panel.hidden = !status;
   panel.dataset.state = status;
@@ -1223,9 +1233,8 @@ function showPreview(status, message, product = null, variants = []) {
     ${usualComparison(usual)}${claimedDiscount(shopClaim(original, price), usual)}
     ${product.variant_url ? '<p>Odkaz doplněn o variantu.</p>' : ''}</div>` : '';
   if (product?.photo) content.querySelector('.thumbnail').append(product.photo);
-  const skippable = !alternative && (status === 'loading' || status === 'choose_variant');
-  action.hidden = !skippable && !['unavailable', 'retry_later', 'manual'].includes(status);
-  setText(action, skippable ? 'Přeskočit náhled' : 'Zkusit náhled znovu');
+  action.hidden = !['unavailable', 'retry_later'].includes(status);
+  setText(action, 'Zkusit znovu');
   setText($('#preview-message'), product ? '' : message);
   $('#preview-message').hidden = Boolean(product);
   setText($('#preview-announcement'), product ? `${message} ${content.textContent.replace(/\s+/g, ' ').trim()}` : message);
@@ -1237,7 +1246,6 @@ function showPreview(status, message, product = null, variants = []) {
     fieldError(checkbox);
   } else {
     $('#add-category').hidden = extra.hidden = submit.hidden = !canSave;
-    setText(submit, product ? 'Přidat položku' : 'Uložit odkaz');
   }
   submit.disabled = !canSave;
   if (focusedAction && action.hidden) {
@@ -1299,7 +1307,7 @@ function schedulePreview(input, delay = 450) {
         const title = alternative ? result.name : shortProductName(result.name);
         if (!alternative && !name.value.trim()) name.value = suggestedName = title;
         if (result.variant_url) input.value = result.variant_url;
-        showPreview('ready', 'Náhled je připravený.', {...result, photo, name: title, shop:shopName(url), url:input.value});
+        showPreview('ready', 'Náhled je připravený.', {...result, photo, name: title, shop:shopName(url), url:result.variant_url || url});
         if (offerCategory) {
           const label = Object.hasOwn(api.categoryNames, code) && api.categoryNames[code];
           if (label) category.value = suggestedCategory = label;
@@ -1308,16 +1316,15 @@ function schedulePreview(input, delay = 450) {
       } else if (result.status === 'choose_variant') {
         showPreview('choose_variant', 'Pro ověření ceny a dostupnosti vyber velikost.', null, result.variants);
       } else if (result.status === 'unsupported') {
-        showPreview('unsupported', alternative ? 'Ceny z tohoto obchodu Haven zatím neumí sledovat.' : 'Tento obchod nemá náhled.');
+        showPreview('unsupported', 'Ceny z tohoto obchodu Haven zatím neumí sledovat, proto odkaz nejde přidat.');
       } else if (result.status === 'retry_later') {
-        showPreview('retry_later', alternative ? 'Obchod požádal o odklad náhledu.' :
-          'Obchod dočasně omezuje náhledy. Odkaz můžeš uložit a cenu Haven zkusí ověřit při sběru.');
+        showPreview('retry_later', 'Obchod teď načítání dočasně omezuje. Zkus to za chvíli.');
       } else {
-        showPreview('unavailable', 'Náhled se nepodařilo načíst.');
+        showPreview('unavailable', 'Cenu se nepodařilo načíst. Bez ní odkaz nejde přidat.');
       }
     } catch {
       if (!controller.signal.aborted) {
-        showPreview('unavailable', 'Náhled se nepodařilo načíst.');
+        showPreview('unavailable', 'Cenu se nepodařilo načíst. Bez ní odkaz nejde přidat.');
       }
     } finally {
       if (previewRequest === controller) previewRequest = null;
@@ -1373,8 +1380,7 @@ function openEditor(action, id = null, purchaseId = null, found = null) {
           <span>Je to stejná varianta produktu.</span></label>
         <p class="field-error" id="field-error-same_variant" hidden></p>
       </div>`;
-    if (found && !found.recheck) showPreview('ready', 'Ověřená nabídka.', {...found, shop:shopName(found.url)});
-    else showPreview('', '');
+    showPreview('', '');
   } else if (['purchase','correct'].includes(action)) {
     const p = entry.purchases.find(p=>String(p.id)===String(purchaseId));
     $('#editor-title').textContent=action==='correct'?'Opravit nákup':'Zapsat nákup';
@@ -1390,7 +1396,7 @@ function openEditor(action, id = null, purchaseId = null, found = null) {
     updatePurchaseTotal();
   } else {
     $('#editor-title').textContent=action==='add'?'Přidat položku':'Upravit položku';
-    $('#editor-submit').textContent=action==='add'?'Uložit odkaz':'Uložit změny';
+    $('#editor-submit').textContent=action==='add'?'Přidat položku':'Uložit změny';
     const url = field('Odkaz na produkt','url',entry?.url||'',`required type="url" maxlength="4096"
       spellcheck="false" placeholder="https://…" ${entry?'readonly':''}`,
       entry ? 'Odkaz patří ke sledované variantě.' : '');
@@ -1411,10 +1417,10 @@ function openEditor(action, id = null, purchaseId = null, found = null) {
   }
   editorInitialValues = editorValues();
   if (!$('#editor').open) $('#editor').showModal();
-  const initialFocus = matchMedia('(pointer: coarse)').matches ? '#editor-title' :
-    found && !found.recheck ? '#field-same_variant' : '#editor-fields input:not([readonly])';
+  const initialFocus = matchMedia('(pointer: coarse)').matches ? '#editor-title' : '#editor-fields input:not([readonly])';
   $(initialFocus)?.focus({preventScroll:true});
-  if (found?.recheck) schedulePreview($('#field-url'), 0);
+  // Search results may be old. Read the shop again so the saved price is current.
+  if (found) schedulePreview($('#field-url'), 0);
 }
 function editorValues() {
   return JSON.stringify([...new FormData($('#editor-form'))]);
@@ -1473,7 +1479,7 @@ $('#editor-form').addEventListener('submit',async event=>{
   const label = submit.textContent;
   const inputs = [...$('#editor-fields').querySelectorAll('input,select,textarea')].filter(input => !input.disabled);
   if (!validateForm(event.target, data)) return;
-  let addedId = null, saved = false;
+  let addedId = null, saved = false, expired = false;
   try{
     if (['add', 'add-offer'].includes(formAction)) stopPreview();
     formBusy = true;
@@ -1493,6 +1499,7 @@ $('#editor-form').addEventListener('submit',async event=>{
       ? 'Údaje se nepodařilo uložit. Zkontroluj odkaz a vyplněná pole.' : error.message;
     $('#form-error').hidden=false;
     setText($('#editor-status'), '');
+    expired = error.code === 'price_required';
   }finally{
     formBusy=false;
     submit.disabled=false;
@@ -1500,6 +1507,7 @@ $('#editor-form').addEventListener('submit',async event=>{
     for (const input of inputs) input.disabled = false;
     if (!$('#form-error').hidden) $('#form-error').focus();
   }
+  if (expired) schedulePreview($('#field-url'), 0);
   if (addedId && entryById(addedId)) {
     highlightedId = addedId;
     clearTimeout(highlightTimer);
@@ -1529,7 +1537,7 @@ function action(button){
   if(live && kind==='pick-found-offer'){
     const search = offerSearch ?? entryById(id)?.automaticOffers;
     const found = search?.offers?.[Number(button.dataset.offer)];
-    if (found && selected === id) openEditor('add-offer', id, null, {...found, recheck:search !== offerSearch});
+    if (found && selected === id) openEditor('add-offer', id, null, found);
     return;
   }
   if(live && kind==='add-offer'){openEditor(kind,id);return;}
@@ -1561,10 +1569,7 @@ document.addEventListener('click',event=>{
   if (event.target.closest('#preview-action')) {
     const input = $('#editor-form').elements.url;
     input.focus({preventScroll:true});
-    if (['loading', 'choose_variant'].includes($('#product-preview').dataset.state)) {
-      stopPreview();
-      showPreview('manual', 'Náhled přeskočen.');
-    } else schedulePreview(input, 0);
+    schedulePreview(input, 0);
     return;
   }
   const close=event.target.closest('[data-close]');
@@ -1759,6 +1764,7 @@ async function submitLiveForm(data) {
     args={...ref,unit_price:data.price,quantity:Number(data.quantity),purchase_date:data.date};
     if(operation==='correct_purchase')args.purchase_id=Number(formPurchase);
   }
+  if (['add','add_offer'].includes(operation)) Object.assign(args, {url:savedPreview.url, preview:savedPreview.token});
   const result=await api.command(operation,args,formRequestId);
   const saved = result.data?.entry;
   if (saved && !entryById(saved.entry_id)) state.entries.push(api.toUI(saved));

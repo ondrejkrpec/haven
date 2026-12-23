@@ -153,6 +153,34 @@ class GatewayTests(unittest.TestCase):
         self.app.transport.assert_called_once_with(self.app.config, request | {
             "operation": "web.duplicate_offer", "arguments": {"url": resolved, "gtin": barcode}})
 
+    def test_added_offer_takes_its_price_from_the_preview_worker_only(self):
+        self.bootstrap()
+        endpoint = {"socket": "/run/synthetic/preview.sock", "service_uid": 2002}
+        stored = {"adapter": "momenti-microdata-v1", "result": {"status": "ok"}}
+        self.app.config["preview"] = endpoint
+        self.app.preview_transport = Mock(return_value={"code": "ok", "data": stored})
+        url = "https://www.momenti.cz/synthetic/"
+        base = {"protocol_version": 1, "operation": "web.add", "request_id": "e" * 32}
+
+        def sent(**args):
+            before = len(self.calls)
+            response = self.call("/api/command", method="POST", payload=base | {"arguments": {"url": url, **args}},
+                                 headers={"HTTP_ORIGIN": "https://haven.example.ts.net", "HTTP_X_CSRF_TOKEN": self.csrf})
+            return response, [request["arguments"] for request in self.calls[before:]]
+
+        self.assertEqual(sent(preview="f" * 32)[1], [{"url": url, "initial": stored}])
+        call = self.app.preview_transport.call_args
+        self.assertEqual((call.args[0], call.args[1]["operation"], call.args[1]["arguments"]),
+                         (endpoint, "web.preview_result", {"token": "f" * 32, "url": url}))
+        self.assertEqual(sent()[1], [{"url": url, "initial": None}])
+        self.app.preview_transport.return_value = {"code": "ok", "data": {}}
+        self.assertEqual(sent(preview="f" * 32)[1], [{"url": url, "initial": None}])
+        self.app.preview_transport.side_effect = OSError
+        self.assertEqual(sent(preview="f" * 32)[1], [{"url": url, "initial": None}])
+        response, forwarded = sent(initial=stored)
+        self.assertTrue(response["status"].startswith("400"))
+        self.assertEqual(forwarded, [])
+
     def test_cookie_is_secure_scoped_and_httponly_and_csrf_requires_origin(self):
         response = self.bootstrap()
         cookie = response["headers"]["Set-Cookie"]
