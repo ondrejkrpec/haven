@@ -3,14 +3,13 @@
 import base64
 import calendar
 from datetime import datetime, time, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 import hashlib
 from heapq import heappush, heappushpop
 import hmac
 import json
 import re
 import sqlite3
-from statistics import median
 from uuid import uuid4
 
 from scripts import wishlist_alza_history as alza_history, wishlist_price_watch as price_watch
@@ -18,7 +17,7 @@ from scripts import wishlist_offer_search as offer_search
 from scripts.wishlist_collection import ADAPTERS
 from scripts.wishlist_contract import CATEGORIES, COMMAND_VALIDATOR
 from scripts.wishlist_domain import UNAVAILABLE_STOCK, canonical, digest, instant, source_host, stamp
-from scripts.wishlist_money import cents
+from scripts.wishlist_money import cents, rounded, usual_price
 from scripts.wishlist_socket import PeerServer
 
 ENTRY = re.compile(r"wi_[a-f0-9]{32}\Z")
@@ -210,10 +209,6 @@ def daily_prices(domain, rows):
     return [Decimal(total) / count for total, count in days.values()]
 
 
-def rounded(value):
-    return int(value.quantize(Decimal(1), rounding=ROUND_HALF_UP))
-
-
 def stats(domain, db, entry, at, *, include_change=False):
     first = at.astimezone(domain.zone).date() - timedelta(days=89)
     cutoff = stamp(datetime.combine(first, time(), domain.zone))
@@ -246,7 +241,7 @@ def stats(domain, db, entry, at, *, include_change=False):
     result = {"average": average, "minimum": minimum, "current": current, "saving": saving,
             "percentage": saving / average * 100 if saving is not None and average else None,
             "measured_days": len(days),
-            "usual": rounded(median(buyable_days)) if buyable_days else None, "usual_days": len(buyable_days)}
+            "usual": usual_price(buyable_days), "usual_days": len(buyable_days)}
     if include_change and rows and current is not None:
         # A price immediately preceding the window can establish its first transition.
         if price_change is None:
@@ -375,7 +370,8 @@ class WebApplication:
         if not chosen:
             return {}
         summary = {key: chosen[key] for key in ("primary", "availability", "status", "checked_at",
-                                                "current_price_cents", "last_price_cents", "last_price_at")}
+                                                "current_price_cents", "last_price_cents", "last_price_at",
+                                                "original_price_cents")}
         if not chosen["primary"]:
             summary["url"] = chosen["url"]
             source = {"offer_id": chosen["id"], "shop_host": source_host(chosen["url"]),

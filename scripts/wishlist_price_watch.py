@@ -7,7 +7,7 @@ import sqlite3
 from uuid import uuid4
 
 from scripts.wishlist_domain import UNAVAILABLE_STOCK, instant, offer_state, stamp
-from scripts.wishlist_money import MAX_CENTS, cents
+from scripts.wishlist_money import MAX_CENTS, cents, valid_original
 
 PAGE_SIZE = 20
 AVAILABLE_STOCK = ("in_stock", "limited")
@@ -32,12 +32,16 @@ def offers(db, owner, entry_id, active, now):
         availability = latest.get("availability", "unknown")
         last_price = cents(row["price"]) if row["price"] is not None else None
         current_price = state["current_price_cents"]
+        # Only the check that produced this price can explain it as a discount.
+        original = (cents(stock["original_price"]) if current_price is not None and stock.get("checked_at") == row["observed_at"]
+                    and valid_original(stock.get("original_price"), row["price"]) else None)
         conclusive = (current_price is not None or status == "unsupported"
                       or active and status == "ok" and availability in UNAVAILABLE_STOCK)
         yield ({"id": row["offer_id"], "url": row["url"], "primary": bool(row["is_primary"]),
                 "status": status, "availability": availability, "checked_at": latest.get("checked_at"),
                 "last_price_at": row["observed_at"],
-                "last_price_cents": last_price, "current_price_cents": current_price}, conclusive)
+                "last_price_cents": last_price, "current_price_cents": current_price,
+                "original_price_cents": original}, conclusive)
 
 
 def target(db, owner, entry_id):

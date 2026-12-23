@@ -145,6 +145,11 @@ export function entryMatches(entry, filters, source = entry) {
   if (filters.stock && stock !== filters.stock) return false;
   return entry.name.toLocaleLowerCase('cs').includes(filters.search.trim().toLocaleLowerCase('cs'));
 }
+/** The shop's own statement, kept apart from the measured comparison. */
+export function shopClaim(original, current) {
+  return original != null && current != null && original > current
+    ? {original, percentage:(original - current) / original * 100} : null;
+}
 export const RECENT_DAYS = 7;
 export const USUAL_DAYS = 14;
 const USUAL_DIFFERENCE = 5;
@@ -161,6 +166,10 @@ function usualPrice(entry, current, now) {
     const middle = Math.floor(days / 2);
     cents = days ? Math.round(days % 2 ? daily[middle] : (daily[middle - 1] + daily[middle]) / 2) : null;
   }
+  return compareUsual(cents, days, current);
+}
+
+export function compareUsual(cents, days, current) {
   if (cents == null) return null;
   const known = days >= USUAL_DAYS && cents > 0;
   const percentage = known && current != null ? (cents - current) / cents * 100 : null;
@@ -211,7 +220,8 @@ export function overviewSignals(entry, now) {
   const original = entry.stats90?.current;
   const difference = offer && !offer.primary && result.current != null && original > result.current
     ? original - result.current : null;
-  return {...result, source, difference, price:result.current ?? (offer ? offer.last_price_cents : last?.cents),
+  return {...result, source, difference, claim:shopClaim(offer?.original_price_cents, result.current),
+    price:result.current ?? (offer ? offer.last_price_cents : last?.cents),
     priceAt:offer ? offer.last_price_at : last?.at};
 }
 

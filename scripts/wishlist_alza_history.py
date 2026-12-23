@@ -5,7 +5,7 @@ import json
 import re
 
 from scripts.wishlist_extract import amount, identity
-from scripts.wishlist_money import valid_price
+from scripts.wishlist_money import valid_original, valid_price
 
 ADAPTER = "alza-history-v1"
 SHOP = "www.alza.cz"
@@ -83,6 +83,20 @@ def read_series(payload, item_id, now):
              "conditions_verification": "not_verified"},
             [[day.isoformat(), value] for day, value in days.items()
              if value is not None and day >= today - timedelta(days=WINDOW - 1)])
+
+
+def stated_original(payload, price):
+    """Return the shop's pre-discount price for the same day, or None if it states none."""
+    rows = payload["data"].get("originalPrice")
+    row = rows[-1] if isinstance(rows, list) and rows else None
+    if (not isinstance(row, dict) or row.get("x") != payload["data"]["currentPrice"][-1]["x"]
+            or type(row.get("y")) not in (int, float)):
+        return None
+    try:
+        original = amount(str(row["y"]))
+    except ValueError:
+        return None
+    return original if valid_original(original, price) else None
 
 
 def validate_series(rows):

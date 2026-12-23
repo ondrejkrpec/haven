@@ -822,6 +822,7 @@ dialog::backdrop { background: rgb(27 39 29 / .38); }
 .detail-product { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: .65rem 1.25rem; margin-block-start: 1rem; }
 .detail-product .thumbnail { grid-row: span 2; }
 .detail-quote { min-width: 0; overflow-wrap: anywhere; }
+.shop-claim { color: var(--muted); font-size: var(--caption); margin-block-start: .35rem; }
 .shop-difference { font-size: var(--caption); margin-block-start: .35rem; }
 .thumbnail-large { width: 7rem; }
 .thumbnail-large .icon { width: 1.75rem; height: 1.75rem; }

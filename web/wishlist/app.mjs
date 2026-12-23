@@ -1,4 +1,4 @@
-import {CATEGORIES, money, dayKey, priceStats, priceHistory, offerComparison, offerGroups, buyablePrices, USUAL_DAYS, remainingDays, visibleEntries, overviewSignals,
+import {CATEGORIES, money, dayKey, priceStats, priceHistory, offerComparison, offerGroups, buyablePrices, compareUsual, shopClaim, USUAL_DAYS, remainingDays, visibleEntries, overviewSignals,
   RECENT_DAYS, verifiedStock, validURL,
   createEntry, updateEntry, recordPurchase, correctPurchase, voidPurchase,
   removeEntry, restoreEntry, resumeNotifications, inputMoney, parseMoney,
@@ -300,6 +300,12 @@ function usualComparison(usual, compact = false) {
     <span>${Math.round(Math.abs(usual.percentage))} % ${below ? 'pod' : 'nad'} obvyklou${compact ? '<span class="sr-only"> cenou</span>' : ` cenou ${money(usual.cents)}`}</span></span>`;
 }
 
+function claimedDiscount(claim, usual) {
+  if (!claim) return '';
+  return `<p class="shop-claim">Obchod uvádí slevu ${Math.round(claim.percentage)} % z ${money(claim.original)}.${
+    usual?.known && !usual.notable ? ` Obvyklá cena je ${money(usual.cents)}.` : ''}</p>`;
+}
+
 function availability(entry, change, compact = false) {
   const text = change && entry.availability === 'in_stock' && change.previous === 'out_of_stock'
     ? 'Znovu skladem' : stock(entry.availability);
@@ -309,7 +315,7 @@ function availability(entry, change, compact = false) {
 }
 
 function row(entry, measured) {
-  const {source, current, price, priceAt, change, stockChange, usual} = measured;
+  const {source, current, price, priceAt, change, stockChange, usual, claim} = measured;
   const id = escape(entry.id), name = escape(entry.name), days = remainingDays(entry);
   const shop = shopName(source.url);
   const type = entry.removedAt ? 'restore' : entry.state === 'active' ? 'purchase' : null;
@@ -331,7 +337,8 @@ function row(entry, measured) {
     </div>
     <div class="product-price">
       ${price == null ? '' : `<strong class="price${knownOnly ? ' is-stale' : ''}">${money(price)}</strong>`}
-      ${status ? `<span class="subtext">${status}</span>` : movement || usualComparison(usual, true)}
+      ${status ? `<span class="subtext">${status}</span>` : movement || usualComparison(usual, true) ||
+        (claim ? `<span class="subtext">Obchod: sleva z ${money(claim.original)}</span>` : '')}
     </div>
     <div class="row-actions">
       ${type ? `<button type="button" class="row-action icon-button" data-action="${type}" data-id="${id}"
@@ -973,7 +980,7 @@ function displayedOffer(entry, now) {
 }
 
 function renderQuote(entry, quote, multiple) {
-  const {source, price, current, priceAt, difference, change, stockChange, usual} = quote;
+  const {source, price, current, priceAt, difference, change, stockChange, usual, claim} = quote;
   const shop = escape(shopName(source.url));
   const historical = current == null && price != null;
   const label = historical ? 'Poslední známá cena' : current == null ? '' :
@@ -993,6 +1000,7 @@ function renderQuote(entry, quote, multiple) {
       <a href="${escape(entry.url)}" target="_blank" rel="noopener noreferrer">${escape(shopName(entry.url))}</a></p>` : ''}
     ${usualComparison(usual)}
     ${priceChange(change)}
+    ${claimedDiscount(claim, usual)}
   </div>`;
 }
 
@@ -1204,11 +1212,15 @@ function showPreview(status, message, product = null, variants = []) {
   $('#preview-size').innerHTML = variants.length ? selectTrigger +
     '<option value="" disabled selected>Vyber velikost</option>' +
     variants.map(({size, url}) => `<option value="${escape(url)}">${escape(size)}</option>`).join('') : '';
+  const price = product?.price == null ? null : Math.round(Number(product.price) * 100);
+  const original = product?.original_price == null ? null : Math.round(Number(product.original_price) * 100);
+  const usual = compareUsual(product?.usual_price_cents, product?.usual_days, price);
   content.hidden = !product;
   content.innerHTML = product ? `${thumbnail()}<div class="preview-identity">
     <strong>${escape(product.name)}</strong>
-    <div class="preview-facts"><span class="preview-price">${product.price == null ? 'Cena nezjištěna' : money(Math.round(Number(product.price) * 100))}</span>
+    <div class="preview-facts"><span class="preview-price">${price == null ? 'Cena nezjištěna' : money(price)}</span>
     <span>${stock(product.availability)}</span><span>${escape(product.shop)}</span></div>
+    ${usualComparison(usual)}${claimedDiscount(shopClaim(original, price), usual)}
     ${product.variant_url ? '<p>Odkaz doplněn o variantu.</p>' : ''}</div>` : '';
   if (product?.photo) content.querySelector('.thumbnail').append(product.photo);
   const skippable = !alternative && (status === 'loading' || status === 'choose_variant');

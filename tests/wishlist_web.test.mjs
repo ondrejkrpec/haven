@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createEntry, priceStats, priceHistory, offerComparison, offerGroups, buyablePrices, parseMoney, endOfDay, recordPurchase,
+import {createEntry, priceStats, priceHistory, offerComparison, offerGroups, buyablePrices, shopClaim, parseMoney, endOfDay, recordPurchase,
   correctPurchase, voidPurchase, removeEntry, restoreEntry, resumeNotifications,
   remainingDays, visibleEntries, updateEntry, purchaseStatistics, statisticsPeriod,
   shiftStatisticsDate, money, signals, overviewSignals} from '../web/wishlist/model.mjs';
@@ -138,6 +138,18 @@ test('usual price is the displayed shop median and needs enough buyable days', (
   assert.equal(overviewSignals(e,now).usual.percentage,-10);
   e.overviewOffer.current_price_cents = null;
   assert.equal(overviewSignals(e,now).usual.percentage,null);
+});
+test('a shop discount claim follows only the displayed current price', () => {
+  const e = entry(); e.collection = 'ok'; e.availability = 'in_stock';
+  e.stats90 = {current:20200,usual:20200,usual_days:88};
+  e.overviewOffer = {primary:true,status:'ok',availability:'in_stock',current_price_cents:20200,original_price_cents:26900};
+  const quote = overviewSignals(e,now);
+  assert.equal(Math.round(quote.claim.percentage),25);
+  assert.equal(quote.usual.notable,false);
+  e.overviewOffer.current_price_cents = null;
+  assert.equal(overviewSignals(e,now).claim,null);
+  assert.equal(shopClaim(20200,20200),null);
+  assert.equal(shopClaim(undefined,20200),null);
 });
 test('sold-out prices stay in history without becoming an achievable minimum or a rise', () => {
   const e = entry(); e.collection = 'ok'; e.availability = 'in_stock';

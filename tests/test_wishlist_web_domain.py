@@ -12,7 +12,7 @@ from unittest.mock import patch
 from uuid import uuid4
 from urllib.error import HTTPError
 
-from scripts.wishlist_collection import Collection
+from scripts.wishlist_collection import Collection, validate_result
 from scripts.wishlist_extract import amount
 from scripts.wishlist_fetch import offer_result
 from scripts.wishlist_domain import Wishlist, stamp
@@ -54,7 +54,7 @@ class WebDomainTests(unittest.TestCase):
     def get(self, entry):
         return self.call("get", {"entry_id": entry["entry_id"]})["data"]["entry"]
 
-    def observe(self, price="1000.00", availability="in_stock", *, failed=False, gtin=None):
+    def observe(self, price="1000.00", availability="in_stock", *, failed=False, gtin=None, original=None):
         collection = Collection(self.domain)
         admitted = collection.handle({"protocol_version": 1, "operation": "collection.claim", "claim_id": uuid4().hex})
         self.assertEqual(admitted["code"], "ok", admitted)
@@ -65,6 +65,8 @@ class WebDomainTests(unittest.TestCase):
             result = {"status": "failed", "reason": "network_failed", "http_status": None, "retry_after": 0}
         if gtin:
             result["gtin"] = gtin
+        if original:
+            result["original_price"] = original
         self.assertEqual(collection.handle({"protocol_version": 1, "operation": "collection.complete",
                                             "job": admitted["job"], "result": result})["code"], "ok")
         return admitted["job"]["offer_id"]
@@ -935,6 +937,26 @@ class WebDomainTests(unittest.TestCase):
         history = self.call("history", {"entry_id": entry["entry_id"]})["data"]["history"]
         self.assertEqual([(row["cents"], row.get("unavailable", False)) for row in history],
                          [(10000, False), (2000, True), (10000, False)])
+
+    def test_stated_original_price_lasts_only_while_the_shop_states_it(self):
+        entry = self.add()
+        self.observe("202.00", original="269.00")
+        claimed = self.get(entry)
+        self.assertEqual(claimed["offers"][0]["original_price_cents"], 26900)
+        self.assertEqual(claimed["overview_offer"]["original_price_cents"], 26900)
+        self.now += timedelta(days=1)
+        self.observe(failed=True)
+        self.assertIsNone(self.get(entry)["offers"][0]["original_price_cents"])
+        self.now += timedelta(days=1)
+        self.observe("202.00")
+        self.assertIsNone(self.get(entry)["overview_offer"]["original_price_cents"])
+        for original in ("202.00", "100.00", "269", 269, None):
+            result = {"status": "ok", "reason": "structured_offer_candidate", "http_status": 200, "retry_after": 0,
+                      "original_price": original, "offer": {
+                          "name": "Synthetic", "sku": "1", "price": "202.00", "currency": "CZK",
+                          "availability": "in_stock", "conditions_verification": "not_verified"}}
+            with self.assertRaisesRegex(ValueError, "collection_original_price"):
+                validate_result(result)
 
     def test_usual_price_is_a_daily_median_for_each_displayed_offer(self):
         entry = self.add()

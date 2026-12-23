@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import hashlib
 from html import escape
 import gzip
@@ -356,6 +356,35 @@ class FetchTests(unittest.TestCase):
             html = vilgain_page(offers=[single, pack], price=markup, selected="/synthetic/4x10001", sku="4x10001")
             with self.responses((200, {"Content-Type": "text/html"}, html)):
                 self.assertEqual(fetch.fetch(url, fetch.VILGAIN_ADAPTER)["reason"], "offer_unverified")
+
+    def test_vilgain_original_price_belongs_to_the_selected_variant_and_never_blocks_its_price(self):
+        base = '<div class="c-variant-picker-item__price c-variant-picker-item__price--base">%s</div>'
+        current = '249,90 Kč</span>'
+        for markup, expected in ((base % "1&nbsp;299 Kč", "1299.00"), ("", None), (base % "249,90 Kč", None),
+                                 (base % "199 Kč", None), (base % "od 300 Kč", None),
+                                 (base % "300 Kč" + base % "310 Kč", None)):
+            html = vilgain_page().decode().replace(current, current + markup).encode()
+            for preview in (False, True):
+                with self.responses((200, {"Content-Type": "text/html"}, html)):
+                    result = fetch.fetch(VILGAIN_VARIANT, fetch.VILGAIN_ADAPTER, preview=preview)
+                self.assertEqual(result["offer"]["price"], "249.90")
+                self.assertEqual(result.get("original_price"), expected)
+
+    def test_alza_original_price_must_describe_the_current_day(self):
+        url = "https://www.alza.cz/maxi/synthetic-d100000000.htm"
+        today, earlier = (day.isoformat() + "T00:00:00.000Z" for day in
+                          (datetime.now(UTC).date(), datetime.now(UTC).date() - timedelta(days=1)))
+        for series, expected in (([{"x": earlier, "y": 299}, {"x": today, "y": 269}], "269.00"),
+                                 ([{"x": earlier, "y": 269}, {"x": today, "y": None}], None),
+                                 ([{"x": earlier, "y": 269}], None), ([{"x": today, "y": 202}], None),
+                                 ([{"x": today, "y": "269"}], None), ([{"x": today, "y": -5}], None),
+                                 ("269", None), (None, None)):
+            body = {"metadata": {"itemId": "100000000", "name": "Synthetic product"},
+                    "data": {"currentPrice": [{"x": today, "y": 202}], "originalPrice": series}}
+            with self.responses((200, {"Content-Type": "application/json"}, json.dumps(body).encode())):
+                result = fetch.fetch(url, alza_history.ADAPTER)
+            self.assertEqual(result["offer"]["price"], "202.00")
+            self.assertEqual(result.get("original_price"), expected)
 
     def test_structured_variant_extraction_is_not_a_verified_discount(self):
         html = page([product(url=URL.replace("two", "one"), price="1"), product(url=URL)]).encode()

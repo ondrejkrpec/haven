@@ -26,6 +26,7 @@ from scripts.wishlist_discovery import product_link
 from scripts.wishlist_domain import source_host
 from scripts.wishlist_extract import MAX_BYTES, Document, ExtractionError, extract, gtin_key, identity, visible_nodes
 from scripts.wishlist_media import IMAGE_TYPES, MAX_IMAGE_BYTES, image_url, valid_image
+from scripts.wishlist_money import valid_original
 from scripts.wishlist_protocol import MAX_FRAME, decode
 
 TIMEOUT = 10
@@ -62,6 +63,8 @@ def offer_result(candidate, adapter, host, *, retry_after=0, preview=False, iden
         result["retry_after"] = max(retry_after, manufacturer_retry)
     if picture:
         result["image_url"] = picture
+    if valid_original(candidate.get("original_price"), offer["price"]):
+        result["original_price"] = candidate["original_price"]
     validate_result(result, shop=host)
     if preview and "variant_url" in candidate:
         result["variant_url"] = candidate["variant_url"]
@@ -323,6 +326,8 @@ def fetch_alza_history(url):
             offer, history = alza_history.read_series(document, item_id, datetime.now(UTC))
             result = {"status": "ok", "reason": "structured_offer_candidate", "http_status": 200,
                       "retry_after": retry, "offer": offer, "history": history}
+            if original := alza_history.stated_original(document, offer["price"]):
+                result["original_price"] = original
             if picture := image_url(alza_history.SHOP, document["metadata"].get("imageUrl")):
                 result["image_url"] = picture
             validate_result(result, shop=alza_history.SHOP)
