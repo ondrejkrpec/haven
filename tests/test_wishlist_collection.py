@@ -386,7 +386,7 @@ class CollectionTests(unittest.TestCase):
         self.finish(other)
         self.assertEqual(self.claim()["code"], "idle")
         self.now += timedelta(days=2)
-        self.assertEqual(self.claim()["job"]["adapter"], "fabini-jsonld-v1")
+        self.assertEqual(self.claim()["job"]["adapter"], "shopify-storefront-v1")
 
     def test_missing_daily_scan_is_stale_without_changing_old_price(self):
         entry = self.supported()

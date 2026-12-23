@@ -10,20 +10,21 @@ DATART = "www.datart.cz"
 FLAMARO = "www.flamaro.cz"
 FABINI = "www.fabini.cz"
 ROBOROCK = "roborock.cz"
+# Shops read through the shared Shopify adapter. Another shop on the platform is one more entry.
+SHOPIFY = frozenset({FABINI, ROBOROCK})
 
 # Add a CDN only for its corresponding merchant. Unlisted sources use a placeholder.
 IMAGE_HOSTS = {
     "www.alza.cz": {"image.alza.cz"},
     "www.momenti.cz": {"www.momenti.cz", "cdn.myshoptet.com"},
-    FABINI: {FABINI, "cdn.shopify.com"},
     "www.ifantazie.cz": {"www.ifantazie.cz", "cdn.myshoptet.com"},
     "www.intimissimi.com": {"www.intimissimi.com", "static.intimissimi.com", "static.calzedonia.com"},
-    ROBOROCK: {ROBOROCK},
     "vilgain.cz": {"cdn.vilgain.com"},
     "www.kulina.cz": {"www.kulina.cz"},
     POTTEN: {"pottenpannen-prod-images-azamdsashedcdrf0.a03.azurefd.net"},
     DATART: {"image.datart.cz"},
     FLAMARO: {FLAMARO},
+    **{shop: {shop, "cdn.shopify.com"} for shop in SHOPIFY},
 }
 MAX_IMAGE_BYTES = 512 * 1024
 MAX_IMAGE_SIDE = 4096
@@ -76,10 +77,10 @@ def image_url(shop, value):
             if not re.fullmatch(r"/usr/www\.ifantazie\.cz/user/shop/(?:big|detail|orig)/[\w .~()+-]+",
                                 unquote(parsed.path, errors="strict")):
                 return None
-        if shop == ROBOROCK:
-            if not re.fullmatch(r"/cdn/shop/(?:files|products)/[A-Za-z0-9._ -]+",
-                                unquote(parsed.path, errors="strict")):
-                return None
+        if shop in SHOPIFY and not re.fullmatch(
+                (r"/s/files/1(?:/[0-9]{4}){3}" if parsed.hostname == "cdn.shopify.com" else "/cdn/shop")
+                + r"/(?:files|products)/[\w .,()+~-]+", unquote(parsed.path, errors="strict")):
+            return None
         if (shop == parsed.hostname == "www.intimissimi.com" and INTIMISSIMI_ORIGINAL.fullmatch(parsed.path)):
             return f"https://www.intimissimi.com/dw/image/v2/BHHR_PRD{parsed.path}?sw=600&sfrm=jpeg"
     except ValueError:

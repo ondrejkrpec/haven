@@ -151,8 +151,6 @@
         - name: Enable optional storefront browser access
           ansible.builtin.include_tasks: tasks/wishlist-product-browser.yml
           when: (haven_wishlist_vilgain_browser_enabled | default(false) | bool) or
-                (haven_wishlist_fabini_browser_enabled | default(false) | bool) or
-                (haven_wishlist_roborock_browser_enabled | default(false) | bool) or
                 (haven_wishlist_alza_stock_browser_enabled | default(false) | bool)
 
         - name: Create root-owned HTTP code and asset directories
@@ -242,7 +240,7 @@
             mode: '0644'
           loop: [wishlist_product_preview, wishlist_collector, wishlist_fetch,
                  wishlist_interpreter, wishlist_model, wishlist_ingress, wishlist_retention,
-                 wishlist_alza, wishlist_intimissimi, wishlist_vilgain, wishlist_kulina]
+                 wishlist_alza, wishlist_intimissimi, wishlist_vilgain, wishlist_kulina, wishlist_shopify]
 
         - name: Install schemas in both public code roots
           ansible.builtin.copy:
