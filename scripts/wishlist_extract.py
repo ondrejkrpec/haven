@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
-from scripts.wishlist_money import observed_price
+from scripts.wishlist_money import observed_price, valid_original
 from scripts.wishlist_media import DATART, FLAMARO, POTTEN, ROBOROCK, image_url, product_image
 
 MAX_BYTES = 4 * 1024 * 1024
@@ -18,6 +18,7 @@ AVAILABILITY = {
     "PreOrder": "preorder", "BackOrder": "backorder", "LimitedAvailability": "limited",
     "Discontinued": "discontinued",
 }
+SHOPTET = frozenset({"www.momenti.cz", "www.ifantazie.cz", "www.kulina.cz"})
 POTTEN_PRODUCT_PATH = re.compile(
     r"(?P<product>/p/[a-z0-9][a-z0-9-]*)(?:/(?P<variant>(?=[A-Z0-9-]{1,100}$)[A-Z0-9][A-Z0-9-]*-V[0-9]+))?"
 )
@@ -397,6 +398,34 @@ def visible_nodes(root):
         pending.extend(child for child in reversed(node.children) if isinstance(child, Node))
 
 
+def crossed_out(nodes, current):
+    """Read one crossed-out amount beside the verified price; an unclear claim never rejects the offer."""
+    if current is None or len(nodes) != 1:
+        return None
+    text = "".join(child.text() if isinstance(child, Node) else child for child in nodes[0].children
+                   if not isinstance(child, Node) or "sr-only" not in (child.attrs.get("class") or "").split())
+    try:
+        original = displayed_czk(text)
+    except ExtractionError:
+        return None
+    return original if valid_original(original, current) else None
+
+
+def shoptet_original(product, current):
+    boxes = [list(visible_nodes(node)) for node in visible_nodes(product)
+             if "p-final-price-wrapper" in (node.attrs.get("class") or "").split()]
+    if len(boxes) != 1:
+        return None
+    def named(name):
+        return [node for node in boxes[0] if name in (node.attrs.get("class") or "").split()]
+    try:
+        if [displayed_czk(node.text()) for node in named("price-final-holder")] != [current]:
+            return None
+    except ExtractionError:
+        return None
+    return crossed_out(named("price-standard"), current)
+
+
 def datart_offer(document, requested, *, identify):
     scripts = [node for node in document.nodes if node.tag == "script"
                and node.attrs.get("id") == "product-detail-micro-data"
@@ -420,6 +449,9 @@ def datart_offer(document, requested, *, identify):
     structured = offers[0]
     if type_name(one(structured, "availability")) == "InStoreOnly":
         structured = {**structured, "availability": "LimitedAvailability"}
+    # During a sale the shop keeps the original amount in price. The displayed price below confirms the choice.
+    if (sale := one(structured, "salePrice", required=False)) is not None:
+        structured = {**structured, "price": sale}
     prices = [node.text() for node in detail if node.attrs.get("data-qa") == "actual-price"]
     offer, _, image = exact_offer([(product | {"offers": structured}, "jsonld")], requested, "NewCondition",
                                   allow_unpriced=not prices)
@@ -437,6 +469,9 @@ def datart_offer(document, requested, *, identify):
              for key in GTIN_FIELDS for value in values(record, key)}
     if identify and gtin_key(barcode) and codes == {gtin_key(barcode)}:
         offer["gtin"] = barcode
+    if original := crossed_out([node for node in detail
+                                if "cut-price--strike" in (node.attrs.get("class") or "").split()], offer["price"]):
+        offer["original_price"] = original
     images = [image_url(DATART, node.attrs.get("src")) for node in detail
               if node.tag == "img" and node.attrs.get("data-qa") == "product-gallery-main-image"]
     if image and len(images) == 1 and images[0]:
@@ -512,6 +547,9 @@ def flamaro_offer(products, document, requested, source_url, required_condition,
                   and next(visible_nodes(node), None) is not None]
         if len(prices) != 1 or offer["currency"] != "CZK" or offer["price"] != displayed_czk(prices[0]):
             raise ExtractionError("offer_unverified")
+        if original := crossed_out([node for box in order if "prices" in (box.attrs.get("class") or "").split()
+                                    for node in box.children if isinstance(node, Node) and node.tag == "s"], offer["price"]):
+            offer["original_price"] = original
     if (identify and "gtin" not in offer and not any(values(record, field) for record in (product, structured)
                                                      for field in GTIN_FIELDS)
             and product.get("brand") == product.get("manufacturer") == "Weber"
@@ -560,6 +598,7 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
             raise ExtractionError("canonical_mismatch")
         products = []
         kulina_detail = None
+        shoptet_details = []
         for node in document.nodes:
             if "itemscope" in node.attrs and type_name(node.attrs.get("itemtype", "")) == "Product":
                 if kulina:
@@ -568,6 +607,7 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
                     if kulina_detail is not None:
                         raise ExtractionError("offer_unverified")
                     kulina_detail = node
+                shoptet_details.append(node)
                 product = microdata(node)
                 offers = values(product, "offers")
                 if kulina and (identity(one(product, "url")) != requested or len(offers) != 1
@@ -609,6 +649,9 @@ def extract(html, source_url, *, http_status=200, required_condition=None, resol
             raise ExtractionError("offer_unverified")
         result = {**output, "status": "extracted", "reason": "structured_offer_candidate",
                   "evidence": evidence, "offer": offer}
+        if requested[0] in SHOPTET and len(shoptet_details) == 1 and (
+                original := shoptet_original(shoptet_details[0], offer["price"])):
+            offer["original_price"] = original
         if variant_url:
             result["variant_url"] = variant_url
         if image := potten_image or image:

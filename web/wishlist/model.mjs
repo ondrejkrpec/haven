@@ -147,8 +147,9 @@ export function entryMatches(entry, filters, source = entry) {
 }
 /** The shop's own statement, kept apart from the measured comparison. */
 export function shopClaim(original, current) {
-  return original != null && current != null && original > current
-    ? {original, percentage:(original - current) / original * 100} : null;
+  if (original == null || current == null || original <= current) return null;
+  const percentage = (original - current) / original * 100;
+  return {original, percentage, notable:percentage >= USUAL_DIFFERENCE};
 }
 export const RECENT_DAYS = 7;
 export const USUAL_DAYS = 14;

@@ -77,7 +77,7 @@ function settleThumbnail(event) {
 }
 document.addEventListener('load', settleThumbnail, true);
 document.addEventListener('error', settleThumbnail, true);
-const stock = value => ({in_stock:'Skladem',out_of_stock:'Nedostupné',unknown:'Neověřená dostupnost',preorder:'Předobjednávka',backorder:'Na objednávku',limited:'Omezená dostupnost',discontinued:'Prodej ukončen'}[value] || 'Neověřená dostupnost');
+const stock = value => ({in_stock:'Skladem',out_of_stock:'Vyprodáno',unknown:'Neověřená dostupnost',preorder:'Předobjednávka',backorder:'Na objednávku',limited:'Omezená dostupnost',discontinued:'Prodej ukončen'}[value] || 'Neověřená dostupnost');
 const storageKey = 'haven.wishlist.preview.v1';
 let state, lastSaved = null;
 if (live) state = {version:1,entries:[]};
@@ -300,6 +300,13 @@ function usualComparison(usual, compact = false) {
     <span>${Math.round(Math.abs(usual.percentage))} % ${below ? 'pod' : 'nad'} obvyklou${compact ? '<span class="sr-only"> cenou</span>' : ` cenou ${money(usual.cents)}`}</span></span>`;
 }
 
+/** Until enough days are measured, the shop's own reference is the best evidence of a sale. */
+function saleSignal(claim, usual) {
+  if (usual?.known || !claim?.notable) return '';
+  return `<span class="price-change usual drop">${icon('priceDown')}
+    <span>Sleva ${Math.round(claim.percentage)} % z ${money(claim.original)}</span></span>`;
+}
+
 function claimedDiscount(claim, usual) {
   if (!claim) return '';
   return `<p class="shop-claim">Obchod uvádí slevu ${Math.round(claim.percentage)} % z ${money(claim.original)}.${
@@ -321,8 +328,9 @@ function row(entry, measured) {
   const type = entry.removedAt ? 'restore' : entry.state === 'active' ? 'purchase' : null;
   const actionLabel = type === 'restore' ? 'Obnovit' : 'Zapsat nákup';
   const knownOnly = price != null && current == null;
-  // Explain the movement filter, and cover items whose usual price is not known yet.
-  const movement = ['drop', 'rise'].includes(eventFilter) || !usual?.known ? priceChange(change, true) : '';
+  const soldOut = verifiedStock(source) && source.availability === 'out_of_stock';
+  // The movement filter selects rows by the last seven days, so its rows show that change.
+  const movement = ['drop', 'rise'].includes(eventFilter) ? priceChange(change, true) : '';
   const status = knownOnly ? `Poslední známá <time datetime="${escape(priceAt)}">${date(priceAt)}</time>` :
     source.collection === 'pending' ? 'Čeká na kontrolu' :
     source.collection === 'unsupported' ? 'Obchod bez sledování' : price == null ? 'Cena není k dispozici' : '';
@@ -332,13 +340,13 @@ function row(entry, measured) {
       ${failedCheck(source) ? '<span aria-hidden="true"> ⚠</span><span class="sr-only"> Kontrola ceny se nepodařila</span>' : ''}</span></a>
     <div class="item-meta">
       <a href="${escape(source.url)}" data-shop="${id}" target="_blank" rel="noopener noreferrer">${escape(shop)}</a>
-      ${availability(source, stockChange, true)}
+      ${soldOut ? '' : availability(source, stockChange, true)}
       ${days ? `<button type="button" class="text-button mute-button" data-action="unmute" data-id="${id}" aria-label="Obnovit upozornění pro ${name}; pozastavena ještě ${days} dní">Ztlumeno · ${days} d</button>` : ''}
     </div>
     <div class="product-price">
+      ${soldOut ? '<strong class="price is-stale">Vyprodáno</strong>' : `
       ${price == null ? '' : `<strong class="price${knownOnly ? ' is-stale' : ''}">${money(price)}</strong>`}
-      ${status ? `<span class="subtext">${status}</span>` : movement || usualComparison(usual, true) ||
-        (claim ? `<span class="subtext">Obchod: sleva z ${money(claim.original)}</span>` : '')}
+      ${status ? `<span class="subtext">${status}</span>` : movement || usualComparison(usual, true) || saleSignal(claim, usual)}`}
     </div>
     <div class="row-actions">
       ${type ? `<button type="button" class="row-action icon-button" data-action="${type}" data-id="${id}"

@@ -145,6 +145,8 @@ test('a shop discount claim follows only the displayed current price', () => {
   e.overviewOffer = {primary:true,status:'ok',availability:'in_stock',current_price_cents:20200,original_price_cents:26900};
   const quote = overviewSignals(e,now);
   assert.equal(Math.round(quote.claim.percentage),25);
+  assert.equal(quote.claim.notable,true);
+  assert.equal(shopClaim(10000,9600).notable,false);
   assert.equal(quote.usual.notable,false);
   e.overviewOffer.current_price_cents = null;
   assert.equal(overviewSignals(e,now).claim,null);

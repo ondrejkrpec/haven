@@ -222,7 +222,7 @@ def check_offer_choice(context, origin, root, output, audit, errors):
                     expect(rows.nth(0)).to_contain_text("fabini.cz")
                     expect(rows.nth(1)).to_contain_text("kulina.cz")
                     expect(rows.nth(4)).to_contain_text("Původní obchod")
-                    expect(rows.nth(5)).to_contain_text("Nedostupné")
+                    expect(rows.nth(5)).to_contain_text("Vyprodáno")
                     assert rows.nth(5).bounding_box()["y"] < page.locator("#price-history-title").bounding_box()["y"]
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                     audit(f"six-shops-{width}", page)
@@ -260,7 +260,7 @@ def check_usual_price(context, origin, root, output, audit, errors):
                         "protocol_version": 1, "operation": "web.add", "request_id": uuid4().hex,
                         "arguments": {"url": f"https://{shops[key]}/synthetic-{key}/", "details": {
                             "label": label, "category": "home", "purchase_mode": "recurring"}}})["entry_id"]
-                original = {"191.00": "239.00", "2209.00": "2599.00"}.get(value)
+                original = {"191.00": "239.00", "2209.00": "2599.00", "450.00": "600.00"}.get(value)
                 observe(collection, *(value if isinstance(value, tuple) else (value,)), original=original)
             now += timedelta(days=1)
         now -= timedelta(days=1)
@@ -269,11 +269,12 @@ def check_usual_price(context, origin, root, output, audit, errors):
         rows = {key: page.locator(".product-row", has_text=label) for key, (label, _) in series.items()}
         expect(rows["lasting"].locator(".price-change.drop")).to_have_text(re.compile("20 % pod obvyklou"))
         expect(rows["settled"].locator(".price-change")).to_have_count(0)
-        expect(rows["settled"].locator(".product-price")).to_contain_text(re.compile(r"Obchod: sleva z 2\s599"))
-        expect(rows["lasting"].locator(".product-price")).not_to_contain_text("Obchod")
+        expect(rows["settled"].locator(".product-price")).to_have_text(re.compile(r"^\s*2\s209\sKč\s*$"))
         expect(rows["dearer"].locator(".price-change.rise")).to_have_text(re.compile("40 % nad obvyklou"))
         expect(rows["soldout"].locator(".price-change")).to_have_count(0)
-        expect(rows["new"].locator(".price-change.drop")).to_contain_text("49 Kč")
+        expect(rows["soldout"].locator(".product-price")).to_have_text(re.compile(r"^\s*Vyprodáno\s*$"))
+        expect(rows["soldout"].locator(".stock")).to_have_count(0)
+        expect(rows["new"].locator(".price-change.drop")).to_have_text(re.compile(r"Sleva 25 % z 600"))
         page.locator('[data-event="rise"]').click()
         expect(rows["dearer"].locator(".price-change.rise")).to_contain_text("120 Kč")
         page.locator('[data-event="rise"]').click()
@@ -293,10 +294,8 @@ def check_usual_price(context, origin, root, output, audit, errors):
             else:
                 expect(page.locator(".detail-quote .price-change")).to_have_count(0)
             claim = page.locator(".detail-quote .shop-claim")
-            if key == "new":
-                expect(claim).to_have_count(0)
-            else:
-                expect(claim).to_contain_text(re.compile(r"20 % z 239" if key == "lasting" else r"15 % z 2\s599.*Obvyklá cena je 2\s209"))
+            expect(claim).to_contain_text(re.compile({"lasting": r"20 % z 239", "new": r"25 % z 600",
+                                                      "settled": r"15 % z 2\s599.*Obvyklá cena je 2\s209"}[key]))
             page.screenshot(path=str(output / f"wishlist-usual-{key}.png"), animations="disabled")
         page.goto(origin + "/wishlist/items/" + items["soldout"])
         expect(page.locator(".history-stats")).to_contain_text("100")
@@ -624,7 +623,10 @@ def main():
                     expect(page.locator("#purchase-statistics")).to_have_count(0)
                     expect(page.locator(".summary-card")).to_have_count(0)
                     expect(page.get_by_text("Znovu skladem")).to_be_visible()
+                    expect(page.get_by_text("Zlevnilo o")).to_have_count(0)
+                    page.locator('[data-event="drop"]').click()
                     expect(page.get_by_text("Zlevnilo o")).to_be_visible()
+                    page.locator('[data-event="drop"]').click()
                     heading = page.locator(".group-heading").filter(has_text="Domácnost")
                     expect(heading).to_have_text("Domácnost")
                     if page.evaluate("CSS.supports('selector(details::details-content)')"):
