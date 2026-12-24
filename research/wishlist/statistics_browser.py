@@ -306,8 +306,6 @@ def check_usual_price(context, origin, root, output, audit, errors):
             page.screenshot(path=str(output / f"wishlist-usual-{key}.png"), animations="disabled")
         page.goto(origin + "/wishlist/items/" + items["soldout"])
         expect(page.locator(".history-stats")).to_contain_text("100")
-        page.locator("#daily-summary").click()
-        expect(page.locator(".daily-table .subtext").first).to_contain_text("vyprodáno")
         assert "20 Kč" not in page.locator(".history-stats").inner_text().replace("\u00a0", " ")
 
         async def discounted(payload, **_):
@@ -854,9 +852,8 @@ def main():
                     page.get_by_role("button", name="Měsíc", exact=True).click()
                     expect(page.get_by_role("button", name="Měsíc", exact=True)).to_be_focused()
                     assert float(page.locator(".chart-axis span").first.evaluate("(el) => getComputedStyle(el).fontSize").removesuffix("px")) >= 12
-                    page.locator("#daily-summary").click()
-                    expect(page.locator(".daily-table")).to_be_visible()
-                    expect(page.locator(".daily-table tr").filter(has_text="800")).to_contain_text("2")
+                    expect(page.locator(".daily-table")).to_have_count(0)
+                    expect(page.locator(".chart [data-chart-value*='2 obchody']").first).to_be_attached()
                     for width, height in ((1440,1100), (390,844), (320,720)):
                         page.set_viewport_size({"width": width, "height": height})
                         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

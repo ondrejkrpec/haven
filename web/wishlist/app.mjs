@@ -1,4 +1,4 @@
-import {CATEGORIES, money, dayKey, priceStats, priceHistory, offerComparison, offerGroups, buyablePrices, compareUsual, shopClaim, USUAL_DAYS, remainingDays, visibleEntries, overviewSignals,
+import {CATEGORIES, money, dayKey, priceStats, priceHistory, alignShops, offerComparison, offerGroups, buyablePrices, compareUsual, shopClaim, USUAL_DAYS, remainingDays, visibleEntries, overviewSignals,
   RECENT_DAYS, verifiedStock, validURL,
   createEntry, updateEntry, recordPurchase, correctPurchase, voidPurchase,
   removeEntry, restoreEntry, resumeNotifications, inputMoney, parseMoney,
@@ -640,6 +640,7 @@ async function loadDetail(id) {
 
 const calendarDate = value => date(value + 'T12:00:00Z');
 const axisDate = new Intl.DateTimeFormat('cs-CZ', {timeZone:'UTC', day:'numeric', month:'numeric'});
+const shopCount = count => count + (count === 1 ? ' obchod' : count < 5 ? ' obchody' : ' obchodů');
 function chart(series) {
   const width = 800, height = 240, inset = 6;
   const first = Date.parse(series.daily[0].date), last = Date.parse(series.daily.at(-1).date);
@@ -658,7 +659,7 @@ function chart(series) {
     return '<path class="price-series ' + key + '" d="' + path + '"/>';
   }).join('');
   const marks = series.segments.flatMap(({points}) => points).map(day => {
-    const label = calendarDate(day.date) + ' · Minimum ' + money(day.minimum) + ' · Průměr ' + money(day.average);
+    const label = calendarDate(day.date) + ' · Nejnižší ' + money(day.minimum) + ' · Průměr ' + money(day.average) + ' · ' + shopCount(day.shops);
     const markers = ['minimum','average'].map(key => {
       const cx = x(day.date), cy = y(day[key]);
       return '<line class="price-point ' + key + '" x1="' + cx + '" x2="' + cx + '" y1="' + cy + '" y2="' + cy + '"/>';
@@ -668,7 +669,7 @@ function chart(series) {
   const dates = [...new Set(ticks.map(fraction =>
     axisDate.format(new Date(Math.round((first + (last - first) * fraction) / 86400000) * 86400000))))];
   return '<figure class="price-figure">' +
-    '<figcaption id="chart-title" class="sr-only">Vývoj denního minima a průměrné ceny</figcaption>' +
+    '<figcaption id="chart-title" class="sr-only">Vývoj nejnižší a průměrné ceny ve sledovaných obchodech</figcaption>' +
     '<div class="chart-axis" aria-hidden="true">' +
     ticks.map(tick => '<span>' + numberFormat.format(Math.round((top - tick * (top - bottom)) / 100)) + ' Kč</span>').join('') + '</div>' +
     '<svg class="chart" viewBox="0 0 ' + width + ' ' + height + '" preserveAspectRatio="none" role="img" aria-labelledby="chart-title">' +
@@ -683,29 +684,22 @@ function renderPriceHistory(entry, now, period, comparison) {
     '<button type="button" class="button secondary" id="retry-history" data-action="retry-history" data-id="' + escape(entry.id) +
     '">Načíst znovu</button>';
   if (live && !entry.historyLoaded) return comparison + '<p class="chart-empty is-loading" role="status">Načítám cenovou historii…</p>';
-  const histories = [...entry.priceHistories?.values() ?? [entry.observations]];
+  const histories = alignShops([...entry.priceHistories?.values() ?? [entry.observations]], now);
   const series = priceHistory(histories, now, period);
   if (!series.daily.length) return comparison + '<p class="chart-empty">V tomto období zatím nemáme ověřenou cenu.</p>';
   const available = priceHistory(histories.map(buyablePrices), now, period);
-  const availableMinimum = new Map(available.daily.map(day => [day.date, day.minimum]));
   const last = series.daily.at(-1), first = series.daily[0], lastAvailable = available.daily.at(-1);
   const averageLabel = entry.offers?.length > 1 ? 'Průměr všech nabídek' : 'Průměrná cena za období';
   return '<div class="history-plot">' + chart(series) +
-    '<ul class="chart-legend"><li><span class="minimum"></span> Denní minimum</li>' +
-    '<li><span class="average"></span> Denní průměr</li></ul><p class="chart-reading" id="chart-reading" role="status" hidden></p></div>' +
+    '<ul class="chart-legend"><li><span class="minimum"></span> Nejnižší cena ze všech obchodů</li>' +
+    '<li><span class="average"></span> Průměrná cena všech obchodů</li></ul><p class="chart-reading" id="chart-reading" role="status" hidden></p></div>' +
     '<dl class="history-stats">' +
     '<div><dt>Poslední denní minimum</dt><dd>' + money(lastAvailable?.minimum) + '</dd>' +
     (lastAvailable ? '<dd class="history-stat-date">' + calendarDate(lastAvailable.date) + '</dd>' : '') + '</div>' +
     '<div><dt>Nejnižší cena za období</dt><dd>' + money(available.minimum) + '</dd></div>' +
     '<div><dt>' + averageLabel + '</dt><dd>' + money(series.average) + '</dd></div></dl>' + comparison +
     '<p class="chart-caption">Naměřeno od ' + calendarDate(first.date) + ' do ' + calendarDate(last.date) +
-    ' · Dní s cenou: ' + series.daily.length + '</p>' +
-    '<details id="daily-disclosure" class="disclosure"><summary id="daily-summary">Denní ceny v tabulce</summary>' +
-    '<table class="daily-table"><caption class="sr-only">Denní minimum a průměr ceny v měřených obchodech</caption>' +
-    '<thead><tr><th scope="col">Den</th><th scope="col">Minimum</th><th scope="col">Průměr</th><th scope="col">Obchody</th></tr></thead><tbody>' +
-    series.daily.map(day => '<tr><th scope="row">' + calendarDate(day.date) + '</th><td>' + money(day.minimum) +
-      (availableMinimum.get(day.date) === day.minimum ? '' : '<span class="subtext"> vyprodáno</span>') + '</td><td>' +
-      money(day.average) + '</td><td>' + day.shops + '</td></tr>').join('') + '</tbody></table></details>';
+    ' · Dní s cenou: ' + series.daily.length + '</p>';
 }
 function trackedOffer(entry, offer) {
   const shop = escape(shopName(offer.url));
