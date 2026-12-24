@@ -1,15 +1,19 @@
-"""Validate Alza product identities and daily prices from the historical data source."""
+"""Validate Alza product identities, current offers and daily prices from the historical data source."""
 
 from datetime import UTC, date, datetime, time, timedelta
 import json
 import re
 
 from scripts.wishlist_extract import amount, identity
-from scripts.wishlist_money import valid_original, valid_price
+from scripts.wishlist_money import cents, valid_original, valid_price
 
 ADAPTER = "alza-history-v1"
 SHOP = "www.alza.cz"
 SOURCE = "api.hlidacshopu.cz"
+# Alza has no public customer API. This is the endpoint of its Android app, which answers only the app's User-Agent.
+APP_HEADERS = {"User-Agent": "okhttp/4.12.0;unknown/Generic_Android-x86_64;13;en_GB;2025.17.0;436;0;cz.alza.eshop",
+               "Accept-Language": "cs-CZ", "Content-Type": "application/json; charset=utf-8"}
+MEMBER_PRICE = 4
 MAX_BYTES = 512 * 1024
 WINDOW = 90
 STOCK_OPERATION = "browser.alza_stock"
@@ -34,7 +38,7 @@ def visible_stock(labels):
     label = " ".join(labels[0].casefold().split())
     if re.fullmatch(r"skladem(?: (?:> )?[1-9][0-9]* ks)?", label):
         return "in_stock"
-    if re.fullmatch(r"skladem(?: (?:> )?[1-9][0-9]* ks)? u dodavatele", label):
+    if re.fullmatch(r"(?:skladem(?: (?:> )?[1-9][0-9]* ks)? u dodavatele|na cestě(?: (?:> )?[1-9][0-9]* ks)?)", label):
         return "backorder"
     return {
         "momentálně nedostupné": "out_of_stock", "není skladem": "out_of_stock",
@@ -53,7 +57,56 @@ def validate_stock(result):
         raise ValueError("alza_stock_result")
 
 
-def read_series(payload, item_id, now):
+def shown_price(value):
+    """Read a whole displayed CZK amount, such as "36 999 Kč" or "314,-"."""
+    match = re.fullmatch(r"([0-9]{1,3}(?: [0-9]{3})+|[0-9]+)(?:,([0-9]{2})|,-)?(?: ?Kč)?",
+                         " ".join(value.split())) if isinstance(value, str) else None
+    if not match:
+        raise ValueError("alza_price")
+    return amount(match[1].replace(" ", "") + "." + (match[2] or "00"))
+
+
+def member_price(product):
+    """Return the lowest AlzaPlus+ price. A missing or unknown form leaves only the regular price."""
+    details = product.get("priceInfoV3")
+    promotions = details.get("promoPrices") if isinstance(details, dict) else None
+    prices = []
+    for promotion in promotions if isinstance(promotions, list) else []:
+        if isinstance(promotion, dict) and promotion.get("priceType") == MEMBER_PRICE:
+            try:
+                prices.append(shown_price(promotion.get("primaryPrice")))
+            except ValueError:
+                pass
+    return min(prices, key=cents, default=None)
+
+
+def read_offer(payload, item_id):
+    """Return the exact product at the price an AlzaPlus+ member pays, its stated original price and photo."""
+    product = payload["data"]
+    if (type(product["id"]) is not int or str(product["id"]) != item_id
+            or not isinstance(product["name"], str) or not product["name"].strip()):
+        raise ValueError("alza_offer_identity")
+    price, exact = shown_price(product["price"]), product["priceNoCurrency"]
+    if type(exact) not in (int, float) or abs(cents(price) - exact * 100) >= 100:
+        raise ValueError("alza_offer_price")
+    original = None
+    if product.get("cprice"):
+        try:
+            original = shown_price(product["cprice"])
+        except ValueError:
+            pass
+    if (member := member_price(product)) and cents(member) < cents(price):
+        price = member
+    picture = product.get("img")
+    return ({"name": " ".join(product["name"].split())[:200], "sku": item_id, "price": price, "currency": "CZK",
+             "availability": visible_stock([product["avail"]]) if isinstance(product.get("avail"), str) else "unknown",
+             "conditions_verification": "not_verified"},
+            original if valid_original(original, price) else None,
+            picture.partition("?")[0] if isinstance(picture, str) else None)
+
+
+def read_days(payload, item_id, now):
+    """Return the verified product name and its last known price for each day."""
     meta = payload["metadata"]
     if not isinstance(meta, dict) or str(meta["itemId"]) != item_id or not isinstance(meta["name"], str):
         raise ValueError("alza_history_identity")
@@ -76,13 +129,30 @@ def read_series(payload, item_id, now):
         if type(value) not in (int, float) and value is not None:
             raise ValueError("alza_history_price")
         days[moment.date()] = None if value is None else amount(str(value))
-    current = days[previous.date()]
-    if not name or current is None or previous.date() < today - timedelta(days=1):
+    if not name:
+        raise ValueError("alza_history_identity")
+    return name, days
+
+
+def window(days, today):
+    return [[day.isoformat(), value] for day, value in days.items()
+            if value is not None and day >= today - timedelta(days=WINDOW - 1)]
+
+
+def read_series(payload, item_id, now):
+    """Return today's offer from the daily series. An earlier price must not pass for a current one."""
+    name, days = read_days(payload, item_id, now)
+    current = days.get(now.date())
+    if current is None:
         raise ValueError("alza_history_current")
     return ({"name": name, "sku": item_id, "price": current, "currency": "CZK", "availability": "unknown",
-             "conditions_verification": "not_verified"},
-            [[day.isoformat(), value] for day, value in days.items()
-             if value is not None and day >= today - timedelta(days=WINDOW - 1)])
+             "conditions_verification": "not_verified"}, window(days, now.date()))
+
+
+def with_today(days, price, now):
+    """Join earlier daily prices with the price just read from the shop."""
+    today = now.date()
+    return window({day: value for day, value in days.items() if day < today} | {today: price}, today)
 
 
 def stated_original(payload, price):

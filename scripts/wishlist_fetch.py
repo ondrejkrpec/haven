@@ -298,49 +298,88 @@ def fetch_weber_gtin(article):
     return None, 0
 
 
-def fetch_alza_history(url):
+def alza_json(host, path, headers, *, timeout=TIMEOUT):
+    """Read one bounded JSON document as (document, retry_after), or as (None, failure)."""
     try:
-        item_id, public_url = alza_history.product(url)
-        client = connection(alza_history.SOURCE)
+        client = connection(host, timeout=timeout)
         try:
-            client.request("GET", "/v2/detail?" + urlencode({"url": public_url}), headers={
-                "User-Agent": "HavenWishlistCollector/1.0", "Accept": "application/json",
-                "Accept-Encoding": "identity", "Connection": "close",
-            })
+            client.request("GET", path, headers={"Accept": "application/json", "Accept-Encoding": "identity",
+                                                 "Connection": "close"} | headers)
             response = client.getresponse()
             status = response.status
             retry = retry_delay(response.getheader("Retry-After"))
             if status in (401, 403, 429):
-                return failure("source_http_" + str(status), status="blocked", http_status=status, retry_after=retry)
+                return None, failure("source_http_" + str(status), status="blocked", http_status=status, retry_after=retry)
             if 300 <= status < 400:
-                return failure("redirect_denied", http_status=status)
+                return None, failure("redirect_denied", http_status=status)
             if status != 200:
-                return failure("source_http_error", http_status=status, retry_after=retry)
+                return None, failure("source_http_error", http_status=status, retry_after=retry)
             if response.getheader("Content-Encoding", "identity").lower() != "identity":
-                return failure("unsupported_encoding", http_status=status)
+                return None, failure("unsupported_encoding", http_status=status)
             if response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
-                return failure("unsupported_content_type", http_status=status)
+                return None, failure("unsupported_content_type", http_status=status)
             body = response.read(alza_history.MAX_BYTES + 1)
             if len(body) > alza_history.MAX_BYTES:
-                return failure("document_limit", http_status=status)
-            document = decode(body, limit=alza_history.MAX_BYTES)
-            offer, history = alza_history.read_series(document, item_id, datetime.now(UTC))
-            result = {"status": "ok", "reason": "structured_offer_candidate", "http_status": 200,
-                      "retry_after": retry, "offer": offer, "history": history}
-            if original := alza_history.stated_original(document, offer["price"]):
-                result["original_price"] = original
-            if picture := image_url(alza_history.SHOP, document["metadata"].get("imageUrl")):
-                result["image_url"] = picture
-            validate_result(result, shop=alza_history.SHOP)
-            return result
+                return None, failure("document_limit", http_status=status)
+            return decode(body, limit=alza_history.MAX_BYTES), retry
         finally:
             client.close()
     except FetchError as error:
-        return failure(str(error))
+        return None, failure(str(error))
     except (OSError, http.client.HTTPException):
-        return failure("network_failed")
-    except (IndexError, KeyError, ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
+        return None, failure("network_failed")
+    except (ValueError, UnicodeError, RecursionError):
+        return None, failure("offer_unverified")
+
+
+def fetch_alza(url):
+    """Read the current offer from Alza and earlier days from Hlídač shopů, which also covers an Alza refusal."""
+    unreadable = (IndexError, KeyError, ValueError, TypeError, AttributeError, OverflowError, RecursionError)
+    try:
+        item_id, public_url = alza_history.product(url)
+    except unreadable:
         return failure("offer_unverified")
+    now = datetime.now(UTC)
+    offer = original = picture = None
+    document, state = alza_json(alza_history.SHOP, f"/Services/RestService.svc/v13/product/{item_id}?country=CZ",
+                                alza_history.APP_HEADERS, timeout=3)
+    if document is None:
+        retry = state["retry_after"]
+    else:
+        retry = state
+        try:
+            offer, original, picture = alza_history.read_offer(document, item_id)
+        except unreadable:
+            pass
+    document, state = alza_json(alza_history.SOURCE, "/v2/detail?" + urlencode({"url": public_url}),
+                                {"User-Agent": "HavenWishlistCollector/1.0"}, timeout=3 if offer else TIMEOUT)
+    if document is None and offer is None:
+        return state | {"retry_after": max(retry, state["retry_after"])}
+    if document is not None:
+        retry = max(retry, state)
+    try:
+        if offer is None:
+            offer, history = alza_history.read_series(document, item_id, now)
+            original = alza_history.stated_original(document, offer["price"])
+            picture = document["metadata"].get("imageUrl")
+        else:
+            days = {}
+            if document is not None:
+                try:
+                    days = alza_history.read_days(document, item_id, now)[1]
+                except unreadable:
+                    pass  # Earlier days are optional once the shop has stated the current price.
+            history = alza_history.with_today(days, offer["price"], now)
+        result = {"status": "ok", "reason": "structured_offer_candidate", "http_status": 200,
+                  "retry_after": retry, "offer": offer, "history": history}
+        if original:
+            result["original_price"] = original
+        if picture := image_url(alza_history.SHOP, picture):
+            result["image_url"] = picture
+        validate_result(result, shop=alza_history.SHOP)
+        return result
+    except unreadable:
+        return failure("offer_unverified", retry_after=retry)
 
 
 def read_kulina_feed(host):
@@ -407,7 +446,7 @@ def search_kulina_catalog(query):
 
 def fetch(url, adapter, *, preview=False, identify=False):
     if adapter == alza_history.ADAPTER:
-        return fetch_alza_history(url)
+        return fetch_alza(url)
     if adapter == SHOPIFY_ADAPTER:
         from scripts.wishlist_shopify import fetch_offer
 

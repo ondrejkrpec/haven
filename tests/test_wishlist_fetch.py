@@ -78,6 +78,9 @@ def vilgain_page(*, offers=None, price="249,90 Kč", selected="/synthetic/small-
         <button class="{control}">Action: Synthetic small</button></div>''').encode()
 
 
+ALZA_REFUSED = (403, {"Content-Type": "text/html"}, b"")
+
+
 def shoptet_page(url):
     return f'''<meta itemprop="price" content="1.00">
     <main itemscope itemtype="https://schema.org/Product">
@@ -214,28 +217,28 @@ class FetchTests(unittest.TestCase):
         picture = "https://image.alza.cz/products/SYN-1/SYN-1.jpg"
         metadata = {"itemId": "100000000", "name": "Synthetic product", "imageUrl": picture}
         body = {"metadata": metadata, "data": {"currentPrice": [{"x": today + "T00:00:00.000Z", "y": 249.90}]}}
-        with self.responses((200, {"Content-Type": "application/json"}, json.dumps(body).encode())) as (clients, connect):
+        with self.responses(ALZA_REFUSED, (200, {"Content-Type": "application/json"}, json.dumps(body).encode())) as (clients, connect):
             result = fetch.fetch(product_url + "?utm_source=private-tracking", alza_history.ADAPTER)
             self.assertEqual(result["history"], [[today, "249.90"]])
             self.assertEqual(result["offer"]["availability"], "unknown")
             self.assertEqual(result["image_url"], picture)
-            connect.assert_called_once_with("api.hlidacshopu.cz")
-            self.assertNotIn("private-tracking", clients[0].request.call_args.args[1])
-            self.assertIn("%2Fmaxi%2Fsynthetic-d100000000.htm", clients[0].request.call_args.args[1])
-        with self.responses((200, {"Content-Type": "application/json"}, json.dumps(body).encode())):
+            self.assertEqual([call.args[0] for call in connect.call_args_list], ["www.alza.cz", "api.hlidacshopu.cz"])
+            self.assertNotIn("private-tracking", clients[1].request.call_args.args[1])
+            self.assertIn("%2Fmaxi%2Fsynthetic-d100000000.htm", clients[1].request.call_args.args[1])
+        with self.responses(ALZA_REFUSED, (200, {"Content-Type": "application/json"}, json.dumps(body).encode())):
             self.assertEqual(fetch.fetch(product_url, alza_history.ADAPTER, preview=True)["image_url"], picture)
         for unsafe in (None, {"url": picture}, "https://example.test/products/SYN-1/SYN-1.jpg",
                        "https://www.alza.cz/products/SYN-1/SYN-1.jpg", "https://image.alza.cz/logo.jpg",
                        picture.replace(".jpg", ".svg"), picture + "?other=1"):
             with self.subTest(image=unsafe):
                 metadata["imageUrl"] = unsafe
-                with self.responses((200, {"Content-Type": "application/json"}, json.dumps(body).encode())):
+                with self.responses(ALZA_REFUSED, (200, {"Content-Type": "application/json"}, json.dumps(body).encode())):
                     result = fetch.fetch(product_url, alza_history.ADAPTER, preview=True)
                     self.assertEqual(result["offer"]["price"], "249.90")
                     self.assertNotIn("image_url", result)
         metadata["itemId"] = "100000001"
         metadata["imageUrl"] = picture
-        with self.responses((200, {"Content-Type": "application/json"}, json.dumps(body).encode())):
+        with self.responses(ALZA_REFUSED, (200, {"Content-Type": "application/json"}, json.dumps(body).encode())):
             self.assertEqual(fetch.fetch(product_url, alza_history.ADAPTER)["reason"], "offer_unverified")
         with self.responses() as (_, connect):
             self.assertEqual(fetch.fetch(product_url + "?variant=other", alza_history.ADAPTER)["reason"], "offer_unverified")
@@ -246,11 +249,11 @@ class FetchTests(unittest.TestCase):
         today = datetime.now(UTC).date().isoformat()
         body = {"metadata": {"itemId": "100000001", "name": "Synthetic variant"},
                 "data": {"currentPrice": [{"x": today + "T00:00:00.000Z", "y": 199}]}}
-        with self.responses((200, {"Content-Type": "application/json"}, json.dumps(body).encode())) as (clients, _):
+        with self.responses(ALZA_REFUSED, (200, {"Content-Type": "application/json"}, json.dumps(body).encode())) as (clients, _):
             result = fetch.fetch(url + "&utm_source=tracking", alza_history.ADAPTER)
             self.assertEqual(result["offer"]["sku"], "100000001")
-            self.assertIn("%2Fsport%2Fsynthetic%3Fdq%3D100000001", clients[0].request.call_args.args[1])
-            self.assertNotIn("tracking", clients[0].request.call_args.args[1])
+            self.assertIn("%2Fsport%2Fsynthetic%3Fdq%3D100000001", clients[1].request.call_args.args[1])
+            self.assertNotIn("tracking", clients[1].request.call_args.args[1])
         for locator in (url + "&dq=100000002", url + "&variant=other", url.replace("dq=1", "dq=0")):
             with self.subTest(locator=locator), self.responses() as (_, connect):
                 self.assertEqual(fetch.fetch(locator, alza_history.ADAPTER)["reason"], "offer_unverified")
@@ -381,10 +384,82 @@ class FetchTests(unittest.TestCase):
                                  ("269", None), (None, None)):
             body = {"metadata": {"itemId": "100000000", "name": "Synthetic product"},
                     "data": {"currentPrice": [{"x": today, "y": 202}], "originalPrice": series}}
-            with self.responses((200, {"Content-Type": "application/json"}, json.dumps(body).encode())):
+            with self.responses(ALZA_REFUSED, (200, {"Content-Type": "application/json"}, json.dumps(body).encode())):
                 result = fetch.fetch(url, alza_history.ADAPTER)
             self.assertEqual(result["offer"]["price"], "202.00")
             self.assertEqual(result.get("original_price"), expected)
+
+    def alza_product(self, **changes):
+        return {"data": {"id": 100000000, "name": "Synthetic  product", "price": "1\xa0349\xa0Kč",
+                         "priceNoCurrency": 1349.34, "cprice": None, "avail": "Skladem > 5\xa0ks",
+                         "img": "https://image.alza.cz/products/SYN-1/SYN-1.jpg?width=190&height=190",
+                         "priceInfoV3": {"promoPrices": []}} | changes}
+
+    def test_alza_offer_uses_the_member_price_stock_and_earlier_history(self):
+        url = "https://www.alza.cz/maxi/synthetic-d100000000.htm"
+        today = datetime.now(UTC).date()
+        yesterday = (today - timedelta(days=1)).isoformat()
+        history = {"metadata": {"itemId": "100000000", "name": "Synthetic product"},
+                   "data": {"currentPrice": [{"x": yesterday + "T00:00:00.000Z", "y": 999}]}}
+
+        def read(product, second=history):
+            answers = [(200, {"Content-Type": "application/json; charset=utf-8"}, json.dumps(body).encode())
+                       if isinstance(body, dict) else body for body in (product, second)]
+            with self.responses(*answers) as (clients, connect):
+                return fetch.fetch(url + "?utm_source=private-tracking", alza_history.ADAPTER), clients, connect
+
+        def member(price, kind=4):
+            return {"promoPrices": [{"priceType": kind, "primaryPrice": price}]}
+
+        result, clients, connect = read(self.alza_product(priceInfoV3=member("1 214,-"), cprice="1\xa0499\xa0Kč"))
+        self.assertEqual((result["offer"]["price"], result["offer"]["availability"], result["offer"]["name"]),
+                         ("1214.00", "in_stock", "Synthetic product"))
+        self.assertEqual(result["history"], [[yesterday, "999.00"], [today.isoformat(), "1214.00"]])
+        self.assertEqual(result["original_price"], "1499.00")
+        self.assertEqual(result["image_url"], "https://image.alza.cz/products/SYN-1/SYN-1.jpg")
+        self.assertEqual([call.args[0] for call in connect.call_args_list], ["www.alza.cz", "api.hlidacshopu.cz"])
+        self.assertEqual(clients[0].request.call_args.args[1],
+                         "/Services/RestService.svc/v13/product/100000000?country=CZ")
+        for details in (None, {}, member("1 214,-", kind=2), member("1 400,-"), member("od 1 214,-"), member(None),
+                        {"promoPrices": "1214"}):
+            with self.subTest(details=details):
+                result, _, _ = read(self.alza_product(priceInfoV3=details))
+                self.assertEqual(result["offer"]["price"], "1349.00")
+                self.assertNotIn("original_price", result)
+        for label, expected in (("Momentálně nedostupné ", "out_of_stock"), ("Skladem u dodavatele", "backorder"),
+                                ("Na cestě 1\xa0ks", "backorder"),
+                                ("Synthetic", "unknown"), (None, "unknown")):
+            self.assertEqual(read(self.alza_product(avail=label))[0]["offer"]["availability"], expected)
+        for unavailable in ((503, {}, b""), {"metadata": None}, {"metadata": {"itemId": "1", "name": "Other"}}):
+            with self.subTest(history=unavailable):
+                self.assertEqual(read(self.alza_product(), unavailable)[0]["history"], [[today.isoformat(), "1349.00"]])
+
+    def test_alza_refusal_or_mismatch_falls_back_to_a_price_from_today_only(self):
+        url = "https://www.alza.cz/maxi/synthetic-d100000000.htm"
+        today = datetime.now(UTC).date()
+        headers = {"Content-Type": "application/json"}
+
+        def history(day):
+            return (200, headers, json.dumps({"metadata": {"itemId": "100000000", "name": "Synthetic product"},
+                "data": {"currentPrice": [{"x": day.isoformat() + "T00:00:00.000Z", "y": 999}]}}).encode())
+
+        unusable = [(200, headers, json.dumps(self.alza_product(**changes)).encode()) for changes in (
+            {"id": 100000001}, {"id": "100000000"}, {"price": "od 999 Kč"}, {"price": None}, {"priceNoCurrency": 1500},
+            {"name": " "})]
+        for answer in (ALZA_REFUSED, (302, {"Location": "https://example.test/"}, b""), (200, headers, b"[]"),
+                       (200, {"Content-Type": "text/html"}, b"<html>"), *unusable):
+            with self.subTest(answer=answer):
+                with self.responses(answer, history(today)):
+                    result = fetch.fetch(url, alza_history.ADAPTER)
+                self.assertEqual((result["offer"]["price"], result["offer"]["availability"]), ("999.00", "unknown"))
+        with self.responses(ALZA_REFUSED, history(today - timedelta(days=1))):
+            self.assertEqual(fetch.fetch(url, alza_history.ADAPTER)["reason"], "offer_unverified")
+        with self.responses((429, {"Retry-After": "7200"}, b""), history(today)):
+            result = fetch.fetch(url, alza_history.ADAPTER)
+            self.assertEqual((result["status"], result["retry_after"]), ("ok", 7200))
+        with self.responses((429, {"Retry-After": "7200"}, b""), (403, {}, b"")):
+            result = fetch.fetch(url, alza_history.ADAPTER)
+            self.assertEqual((result["status"], result["retry_after"]), ("blocked", 7200))
 
     def test_structured_variant_extraction_is_not_a_verified_discount(self):
         html = shoptet_page(URL.replace("two", "one")).replace(b"249.90", b"1.00") + shoptet_page(URL)
