@@ -474,19 +474,44 @@
 </div>
 </div>
 <div class="sect1">
-<h2 id="_optional_alza_price_history"><a class="anchor" href="#_optional_alza_price_history"></a>Optional Alza price history</h2>
+<h2 id="_optional_alza_prices_and_history"><a class="anchor" href="#_optional_alza_prices_and_history"></a>Optional Alza prices and history</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p><code>haven_wishlist_alza_history: true</code> selects the price-history adapter for saved Czech Alza product URLs, including catalog sections and variant links with a single numeric <code>dq</code> parameter. The same setting enables read-only Alza previews on the web. Set it during collection preparation or on the guarded wishlist web upgrade of an existing collector. The default retains the direct adapter. The worker sends only a canonical public product URL with an exact numeric product ID to the fixed HTTPS detail endpoint of Hlídač shopů. It strips UTM fields, rejects other query parameters that could identify a different offer and rejects redirects and mismatched responses. A failed lookup follows the existing retry and last-known-price rules. The browser adapter remains available to installations using direct collection.</p>
+<p><code>haven_wishlist_alza_history: true</code> selects adapter <code>alza-history-v1</code> for saved Czech Alza product URLs, including catalog sections and variant links with a single numeric <code>dq</code> parameter. The same setting enables read-only Alza previews on the web. Set it during collection preparation or on the guarded wishlist web upgrade of an existing collector. The default retains the direct adapter. The browser adapter remains available to installations using direct collection.</p>
 </div>
 <div class="paragraph">
-<p>Each successful lookup stores the last price in CZK with the time of the local check. The collector also submits up to 90 calendar days of source data. The domain stores days before the first history-backed check under the offer, excluding any day with a stored observation. Existing observations and the daily collection cadence continue to support the normal history. The stored imported days are part of the existing SQLite recovery snapshot. The web date projection and 90-day mean give each priced Prague calendar day equal weight, including any filled-in values from the source. The source may use coupon prices and fill gaps with the last reported value. The time of the check describes retrieval, not the time the shop measured its price.</p>
+<p>Each check reads two fixed HTTPS sources with the exact numeric product ID. Neither needs an account.</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>The product endpoint of Alza&#8217;s Android app states the current price, the AlzaPlus+ price and availability. <a href="adr/0024-wishlist-alza-app-endpoint.html" class="xref page">ADR 0024</a> records its limits.</p>
+</li>
+<li>
+<p>Hlídač shopů states up to 90 earlier days. The worker sends it only a canonical public product URL.</p>
+</li>
+</ul>
 </div>
 <div class="paragraph">
-<p>Set <code>haven_wishlist_alza_stock_browser_enabled: true</code> in the guarded web upgrade to check availability alongside the history price in previews and scheduled collection. This requires the prepared isolated Chromium service. The browser reads the visible availability of the exact requested product URL, including its <code>dq</code> variant if present. It ignores JSON-LD availability and reports unknown stock if the page is blocked, the URL changes, or the label is missing or ambiguous. Browser errors leave the price result intact. The browser honors <code>Retry-After</code> and backs off for one day after a 429 without that header.</p>
+<p>Both requests strip UTM fields, reject other query parameters that could identify a different offer, and reject redirects and mismatched product IDs.</p>
 </div>
 <div class="paragraph">
-<p>A successful check can carry <code>original_price</code>, the pre-discount price the shop states for the exact variant. It must be a CZK amount above the current price. A missing or ambiguous value is dropped without affecting the current price. Alza takes it from the last day of the <code>originalPrice</code> series in the Hlídač shopů response, and Vilgain from the crossed-out price of the selected variant. Momenti, iFantazie and Kulina take it from the main price box, which must also display the verified current price. Flamaro takes it from the crossed-out amount in the order form, and Datart from the crossed-out amount in the product detail. Vilgain and Datart label theirs as the lowest price of the last 30 days. During a sale Datart keeps the original amount in the JSON-LD <code>price</code> and the current one in <code>salePrice</code>; the displayed price must confirm the latter.</p>
+<p>The stored price is the lowest one an AlzaPlus+ member pays, without a label, because the owner has the membership. Only a promotion marked as an AlzaPlus+ price counts. Benefit prices, coupon codes and trade-in bonuses are not read. The stock label maps to the usual availability states, and an unfamiliar label stays unknown.</p>
+</div>
+<div class="paragraph">
+<p>When Alza refuses the request or its answer cannot be verified, the check uses the Hlídač shopů price, with unknown stock and without the member price. That price must belong to the current UTC day. An earlier one fails the check, so the existing retry and last-known-price rules apply. <code>Retry-After</code> from either source defers the shop. When only Hlídač shopů fails, the current price is stored without the earlier days.</p>
+</div>
+<div class="paragraph">
+<p>The domain stores days before the first check under the offer, excluding any day with a stored observation. Existing observations and the daily collection cadence continue to support the normal history. The stored imported days are part of the existing SQLite recovery snapshot. The web date projection and 90-day mean give each priced Prague calendar day equal weight, including any filled-in values from the source. Imported days may use coupon prices, fill gaps with the last reported value and never contain the member price.</p>
+</div>
+<div class="paragraph">
+<p><code>haven_wishlist_alza_stock_browser_enabled: true</code> additionally asks the prepared isolated Chromium service for visible stock when the check left it unknown. Alza refuses that browser from the pilot VPS, so the pilot leaves it off. Browser errors leave the price result intact. The browser honors <code>Retry-After</code> and backs off for one day after a 429 without that header.</p>
+</div>
+<div class="paragraph">
+<p>On 2026-12-24 the reader ran from the VPS against 12 saved Alza products and one product with a member price. All 13 returned the current price, a photo and a recognized stock label, after <code>Na cestě</code> was added for one of them. The member price matched the one on the public product page. None of the products stated a pre-discount price, so that field is covered only by synthetic tests.</p>
+</div>
+<div class="paragraph">
+<p>A successful check can carry <code>original_price</code>, the pre-discount price the shop states for the exact variant. It must be a CZK amount above the current price. A missing or ambiguous value is dropped without affecting the current price. Alza states it next to the current price, or in the last day of the <code>originalPrice</code> series when Hlídač shopů supplies the price, and Vilgain from the crossed-out price of the selected variant. Momenti, iFantazie and Kulina take it from the main price box, which must also display the verified current price. Flamaro takes it from the crossed-out amount in the order form, and Datart from the crossed-out amount in the product detail. Vilgain and Datart label theirs as the lowest price of the last 30 days. During a sale Datart keeps the original amount in the JSON-LD <code>price</code> and the current one in <code>salePrice</code>; the displayed price must confirm the latter.</p>
 </div>
 <div class="paragraph">
 <p>The readers were checked on 2026-12-23 against real discounted pages of Momenti, iFantazie, Flamaro and Datart. Kulina shares the Shoptet markup but had no sampled discount. Shopify shops state it as the variant&#8217;s <code>compareAtPrice</code>. The sampled Intimissimi and Potten &amp; Pannen pages had no discount, so these two do not read a pre-discount price yet.</p>
@@ -547,6 +572,11 @@
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>www.alza.cz</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>alza-public-price-v1</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Exact new-product JSON-LD plus matching primary visible gross price; optional isolated virtual browser.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>www.alza.cz</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>alza-history-v1</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Exact product ID in Alza&#8217;s app endpoint, or today&#8217;s price for that ID from Hlídač shopů. Replaces the row above when enabled.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>www.intimissimi.com</code></p></td>
