@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createEntry, priceStats, priceHistory, offerComparison, offerGroups, buyablePrices, shopClaim, parseMoney, endOfDay, recordPurchase,
+import {createEntry, priceStats, priceHistory, alignShops, offerComparison, offerGroups, buyablePrices, shopClaim, parseMoney, endOfDay, recordPurchase,
   correctPurchase, voidPurchase, removeEntry, restoreEntry, resumeNotifications,
   remainingDays, visibleEntries, updateEntry, purchaseStatistics, statisticsPeriod,
   shiftStatisticsDate, money, signals, overviewSignals} from '../web/wishlist/model.mjs';
@@ -98,6 +98,22 @@ test('price trend weights shops equally and marks changes across measured segmen
     [['2026-11-13','2026-11-15'],['2026-11-18']]);
   assert.equal(result.average,11125);
   assert.equal(result.minimum,9000);
+});
+test('a shop not measured on a day keeps its last price for at most a week', () => {
+  const sample = (day, cents, extra = {}) => ({at:`2026-11-${day}T08:00:00.000Z`, cents, ...extra});
+  const daily = histories => priceHistory(histories, now, 90).daily.map(day => [day.date.slice(8), day.minimum, day.average, day.shops]);
+  const late = alignShops([[sample('16',20000), sample('17',36000)], [sample('16',20000)]], now);
+  assert.deepEqual(daily(late), [['16',20000,20000,2],['17',20000,28000,2]]);
+  assert.deepEqual(daily(alignShops([[sample('16',20000), sample('17',36000)], [sample('16',20000), sample('17',36000)]], now)),
+    [['16',20000,20000,2],['17',36000,36000,2]]);
+  // No shop measured on the 5th to the 7th, and the second shop expires after a week.
+  assert.deepEqual(daily(alignShops([['04','08','11','12'].map(day => sample(day,30000)), [sample('04',10000)]], now)),
+    [['04',10000,20000,2],['08',10000,20000,2],['11',10000,20000,2],['12',30000,30000,1]]);
+  const soldOut = alignShops([[sample('15',30000), sample('17',30000)],
+    [sample('15',10000), sample('16',10000,{unavailable:true})]], now);
+  assert.deepEqual(daily(soldOut.map(buyablePrices)), [['15',10000,20000,2],['16',30000,30000,1],['17',30000,30000,1]]);
+  const single = [sample('15',30000), sample('17',29000)];
+  assert.deepEqual(alignShops([single], now), [single]);
 });
 test('offer comparison uses currently verified prices and their shop histories', () => {
   const primary = {id:'primary', primary:true, current_price_cents:20000};

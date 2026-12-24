@@ -1055,10 +1055,6 @@ dialog::backdrop { background: rgb(27 39 29 / .38); }
 :is(.detail-reference, .chart-caption) + .chart-caption, .detail-reference + .detail-reference { margin-block-start: -.65rem; }
 /* Hold the chart's height so the page below does not jump when prices arrive. */
 .chart-empty.is-loading { display: grid; min-height: 22rem; place-items: center; }
-#daily-disclosure { margin-block-start: -.5rem; }
-.daily-table { width: 100%; border-collapse: collapse; font-size: var(--caption); font-variant-numeric: tabular-nums; }
-.daily-table :is(td, th) { padding: .3rem .35rem; border-block-end: 1px solid var(--line); text-align: start; }
-.daily-table :is(td, th):not(:first-child) { text-align: end; }
 .detail-meta dt { color: var(--muted); }
 #detail-refresh .text-button { margin-inline-start: -.25rem; }
 #detail-refresh { padding-block: .7rem; border-block-start: 1px solid var(--line); }

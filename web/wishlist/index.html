@@ -159,11 +159,11 @@
   </dialog>
   <dialog id="info-dialog" class="form-dialog" aria-labelledby="info-title">
     <div class="dialog-heading"><h2 id="info-title">Jak číst historii cen</h2><button type="button" class="icon-button" data-close="info-dialog" aria-label="Zavřít"><span data-icon="close"></span></button></div>
-    <p><strong>Denní minimum</strong> je nejnižší ověřená cena stejné varianty ve sledovaných obchodech. Pro <strong>denní průměr</strong> nejdřív zprůměrujeme měření každého obchodu a pak dáme každému obchodu stejnou váhu.</p>
-    <p><strong>Body</strong> označují začátek měření nebo změnu jedné z cen. <strong>Mezery</strong> označují dny bez měření. Průměr za období dává každému měřenému dni stejnou váhu.</p>
+    <p>Graf porovnává všechny sledované obchody. <strong>Nejnižší cena</strong> je minimum daného dne napříč obchody. Pro <strong>průměrnou cenu</strong> nejdřív zprůměrujeme měření každého obchodu a pak dáme každému obchodu stejnou váhu. Když se některý obchod ten den nepodařilo zkontrolovat, počítáme s jeho poslední cenou, nejvýš 7 dní starou.</p>
+    <p><strong>Body</strong> označují začátek měření nebo změnu jedné z cen. <strong>Mezery</strong> označují dny, kdy cenu nemáme z žádného obchodu. Průměr za období dává každému měřenému dni stejnou váhu.</p>
     <p><strong>Obvyklá cena</strong> je medián denních cen v zobrazeném obchodě za posledních 90 dní. Štítek ukážeme, když se aktuální cena liší aspoň o 5 % a máme nejméně 14 dní s cenou. Ceny vyprodaného zboží do obvyklé ani nejnižší ceny nepočítáme.</p>
     <p>Do 14 dní s cenou ukazujeme <strong>slevu z původní ceny</strong>, kterou uvádí obchod. Potom rozhoduje obvyklá cena a tvrzení obchodu najdeš v detailu.</p>
-    <p>Ceny jsou za samotný výrobek. Počet obchodů započtených v jednotlivých dnech najdeš v tabulce.</p>
+    <p>Ceny jsou za samotný výrobek. Počet obchodů započtených v jednotlivých dnech ukáže vybraný bod grafu.</p>
   </dialog>
   <dialog id="confirm-dialog" class="form-dialog is-question" aria-labelledby="confirm-title" aria-describedby="confirm-description">
     <form method="dialog">

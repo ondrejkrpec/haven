@@ -70,6 +70,32 @@ export function priceStats(entry, at = new Date().toISOString(), days = 90) {
     percentage: saving != null && average > 0 ? saving / average * 100 : null,
     ...(days === 90 && entry.stats90 ? entry.stats90 : {})};
 }
+const CARRY_DAYS = 7;
+
+/**
+ * Give every shop its last known price on days when only another shop was measured.
+ * Shops are checked at different hours and sometimes miss a day. Without this the
+ * lines would follow whichever shop happened to answer instead of the market.
+ */
+export function alignShops(histories, at) {
+  const sorted = histories.map(history => history
+    .filter(price => Number.isFinite(Date.parse(price.at)) && price.at <= at)
+    .sort((a, b) => a.at.localeCompare(b.at)));
+  const measured = new Map();
+  for (const price of sorted.flat()) if (!measured.has(dayKey(price.at))) measured.set(dayKey(price.at), price.at);
+  const days = [...measured.keys()].sort();
+  return sorted.map(history => {
+    const own = new Map(history.map(price => [dayKey(price.at), price]));
+    const aligned = [...history];
+    let last = null, lastDay;
+    for (const day of days) {
+      if (own.has(day)) [last, lastDay] = [own.get(day), day];
+      // The copy keeps the sold-out flag, so a sold-out price never becomes buyable.
+      else if (last && day <= dayShift(lastDay, CARRY_DAYS)) aligned.push({...last, at:measured.get(day)});
+    }
+    return aligned;
+  });
+}
 export function priceHistory(histories, at, days) {
   const end = dayKey(at), start = dayShift(end, 1 - days);
   const combined = new Map();
@@ -128,7 +154,7 @@ export function offerGroups(offers) {
 export function offerComparison(offers, histories, at) {
   const priced = currentOffers(offers);
   const best = priced[0] ?? null;
-  const history = priceHistory(priced.map(offer => histories?.get(offer.id) ?? []), at, 90);
+  const history = priceHistory(alignShops(priced.map(offer => histories?.get(offer.id) ?? []), at), at, 90);
   return {best, average:history.average, shops:history.shops, days:history.daily.length};
 }
 export function remainingDays(entry, now = new Date()) {
