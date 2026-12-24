@@ -367,6 +367,12 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
                                                          "url": url}, timeout=14)
                 self.assertEqual((data["price"], data["availability"]), ("127.00", expected))
                 self.assertEqual(offer["availability"], "unknown")
+        known = AsyncMock(return_value=fetcher.return_value | {"offer": offer | {"availability": "in_stock"}})
+        server = PreviewServer("/tmp/not-used.sock", ingress_uid=1000, fetcher=known,
+                               alza_history_enabled=True, alza_stock_browser=endpoint)
+        with patch("scripts.wishlist_collector.request") as read:
+            self.assertEqual((await server.respond(request(url)))["data"]["availability"], "in_stock")
+        read.assert_not_called()
 
     async def test_opted_in_alza_returns_a_read_only_preview_without_source_or_history(self):
         url = "https://www.alza.cz/maxi/synthetic-d100000000.htm"

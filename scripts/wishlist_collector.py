@@ -115,7 +115,7 @@ async def fetch_process(payload, *, timeout, mode=None, output_limit=MAX_FRAME):
 
 
 async def with_alza_stock(endpoint, url, result):
-    if endpoint is None or result["status"] != "ok":
+    if endpoint is None or result["status"] != "ok" or result["offer"]["availability"] != "unknown":
         return result
     try:
         stock = await request(endpoint, {"protocol_version": 1, "operation": alza_history.STOCK_OPERATION,

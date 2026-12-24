@@ -1,0 +1,22 @@
+= ADR 0024: Read current Alza offers from its app endpoint
+
+Status: accepted 2026-12-24.
+
+== Context
+
+Alza refuses its product pages to the VPS with HTTP 403, in a plain client and in the isolated browser. Hlídač shopů supplied prices, but without stock or AlzaPlus+ prices, and its newest day could be yesterday's. The owner rejected any source that depends on a personal computer. No customer API was found.
+
+== Decision
+
+Read the public product endpoint that Alza's Android app uses. It returns the regular price, the AlzaPlus+ price and the stock label for an exact product ID. The request carries no account, cookie or personal data.
+
+The endpoint answers only the app's User-Agent, so Haven sends that header. This is not an identity Alza has assigned to Haven, and the endpoint has no published terms or stability promise. The shop's robots.txt, read on 2026-12-24, disallows `/api/`; the rules seen did not name this path. Haven therefore sends one request per saved product a day, plus owner previews and bounded retries. It does not imitate a TLS fingerprint, solve challenges, use a proxy or retry a refusal by another route to Alza.
+
+Store the member price as the price of the offer. Keep Hlídač shopů for earlier days and as the fallback, limited to a price from the current day.
+
+== Consequences
+
+* A change at Alza can end this path without notice. Prices then come from Hlídač shopů again and stock becomes unverified, which is visible in the wishlist.
+* Earlier imported days hold regular prices, so the first member price can look like a drop against them.
+* Benefit prices need a signed-in account and stay unread.
+* The adapter identifier and database schema are unchanged. An older release can read everything this one stores.
