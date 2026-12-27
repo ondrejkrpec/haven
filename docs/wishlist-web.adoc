@@ -259,7 +259,7 @@ On an active item's detail page, use *Najít další obchody*. Haven looks for t
 
 Haven shows a result only when the source exposes the same valid code for the exact variant. For Kulina it searches the public Czech Heureka feed by EAN and verifies the exact URL, price and availability in the feed. Other stores use verified product pages. *Nalezeno podle EAN* shows suggestions and the search time separately from tracked shops. Choose *Přidat*, confirm the exact variant and save it to include the shop in collection, price comparisons and watches. At six tracked shops, remove an alternative before adding another. Searching runs once per click and writes nothing to the wishlist. If a shop cannot be checked, the result tells you that the search was incomplete.
 
-The search uses the owner-authenticated gateway and isolated preview worker. See link:adr/0021-wishlist-offer-discovery.adoc[ADR 0021] for the verification rules.
+The search uses the owner-authenticated gateway and isolated preview worker. It starts one fetch process per shop at the same time, and the catalog deadlines include that start. The deployment therefore precompiles the Python code, because the services cannot write bytecode themselves. Without it, on 2026-12-27 every shop ran out of time on the two-core VPS. See link:adr/0021-wishlist-offer-discovery.adoc[ADR 0021] for the verification rules.
 
 When you add an item on the web from an eligible catalog, Haven queues the same search in the background. The detail shows progress and displays the saved results when you return. The result records when the offers were checked. Choosing one opens a fresh preview and asks you to confirm the same variant. Telegram intake and items saved before this release can use *Najít další obchody*.
 

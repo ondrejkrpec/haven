@@ -356,6 +356,20 @@
           ansible.builtin.systemd_service:
             daemon_reload: true
 
+        # Fetch processes start in parallel under short deadlines, and services never write bytecode.
+        - name: Precompile the worker's standard library, dependencies and modules
+          ansible.builtin.command:
+            argv:
+              - /opt/haven-wishlist/native/venv/bin/python
+              - -B
+              - -c
+              - >-
+                import compileall, os, re, sys, sysconfig; os.umask(0o022);
+                skip = re.compile(r'/(test|tests|idlelib|lib2to3|site-packages)/');
+                roots = [sysconfig.get_path('stdlib'), '/opt/haven-wishlist/vendor', '/opt/haven-wishlist/scripts'];
+                sys.exit(not all([compileall.compile_dir(root, quiet=1, rx=skip, workers=2) for root in roots]))
+          changed_when: false
+
         - name: Start the isolated preview worker
           ansible.builtin.systemd_service:
             name: haven-wishlist-preview.service
