@@ -511,7 +511,7 @@
 <p>On 2026-12-24 the reader ran from the VPS against 12 saved Alza products and one product with a member price. All 13 returned the current price, a photo and a recognized stock label, after <code>Na cestě</code> was added for one of them. The member price matched the one on the public product page. None of the products stated a pre-discount price, so that field is covered only by synthetic tests.</p>
 </div>
 <div class="paragraph">
-<p>A successful check can carry <code>original_price</code>, the pre-discount price the shop states for the exact variant. It must be a CZK amount above the current price. A missing or ambiguous value is dropped without affecting the current price. Alza states it next to the current price, or in the last day of the <code>originalPrice</code> series when Hlídač shopů supplies the price, and Vilgain from the crossed-out price of the selected variant. Momenti, iFantazie and Kulina take it from the main price box, which must also display the verified current price. Flamaro takes it from the crossed-out amount in the order form, and Datart from the crossed-out amount in the product detail. Vilgain and Datart label theirs as the lowest price of the last 30 days. During a sale Datart keeps the original amount in the JSON-LD <code>price</code> and the current one in <code>salePrice</code>; the displayed price must confirm the latter.</p>
+<p>A successful check can carry <code>original_price</code>, the pre-discount price the shop states for the exact variant. It must be a CZK amount above the current price. A missing or ambiguous value is dropped without affecting the current price. Alza states it next to the current price, or in the last day of the <code>originalPrice</code> series when Hlídač shopů supplies the price, and Vilgain from the crossed-out price of the selected variant. Momenti, iFantazie and Kulina take it from the main price box, which must also display the verified current price. Flamaro takes it from the crossed-out amount in the order form, and Datart from the crossed-out amount in the product detail. Magnum Home takes it from the crossed-out amount beside the current price, and Homeware and eKitchenAid from the <em>Původní cena</em> row. Mironet does not state one in the sampled pages. Vilgain and Datart label theirs as the lowest price of the last 30 days. During a sale Datart keeps the original amount in the JSON-LD <code>price</code> and the current one in <code>salePrice</code>; the displayed price must confirm the latter.</p>
 </div>
 <div class="paragraph">
 <p>The readers were checked on 2026-12-23 against real discounted pages of Momenti, iFantazie, Flamaro and Datart. Kulina shares the Shoptet markup but had no sampled discount. Shopify shops state it as the variant&#8217;s <code>compareAtPrice</code>. The sampled Intimissimi and Potten &amp; Pannen pages had no discount, so these two do not read a pre-discount price yet.</p>
@@ -609,6 +609,21 @@
 <td class="tableblock halign-left valign-top"><p class="tableblock">Exact Czech product detail and code, with the structured CZK offer checked against the price and availability in the main order form.</p></td>
 </tr>
 <tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>www.magnumhome.cz</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>magnum-jsonld-v1</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Structured CZK offer for the exact product URL, checked against the title, selected variant, price and stock label in the main detail.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>www.mironet.cz</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>mironet-jsonld-v1</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Canonical URL with the shop&#8217;s product number, with the structured CZK offer checked against the title, code and price in the main detail.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>www.homeware.cz</code>, <code>www.ekitchenaid.cz</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>homeware-html-v1</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Main product form with one labelled price including VAT, a known stock label and the shop&#8217;s product number. Neither shop publishes structured data.</p></td>
+</tr>
+<tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Other hosts</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>shopify-storefront-v1</code> or unsupported</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">A shop recorded as Shopify uses the shared adapter, see <a href="#shopify">Shopify shops</a>. Otherwise keep the entry and record unsupported without network access.</p></td>
@@ -626,6 +641,21 @@
 </div>
 <div class="paragraph">
 <p>Flamaro discovery can verify products that supply an exact GTIN in the Product or its single Offer. For a Weber product without a GTIN, the worker can verify its UPC with the manufacturer when Flamaro&#8217;s brand, manufacturer, model and visible product code identify the same article. This sends only the article code to a fixed Czech Weber product URL and permits one same-host redirect for the identical article. The canonical detail and its primary product identifier must agree before the UPC is accepted. A missing or mismatched manufacturer detail leaves the verified Flamaro price usable. A manufacturer retry delay applies to the Flamaro adapter&#8217;s shared cooldown.</p>
+</div>
+<div class="paragraph">
+<p>Magnum Home gives each variant its own URL. The product&#8217;s barcode is on the detail page, so the shop takes part in discovery. Its search always returns some products, and the worker rechecks each lead against the GTIN. Outlet pieces carry the barcode of the new product. Their price can be tracked from a direct link, but they are never matched by barcode.</p>
+</div>
+<div class="paragraph">
+<p>Mironet loads the stock count in the browser from a separate service. The adapter reads only the availability in the page&#8217;s structured data. On 2026-12-26 it agreed with that service for all 15 sampled products with structured data. None of them was sold out, so the sold-out state is unconfirmed on a live page. Unpacked goods had no structured offer in the two sampled pages and stay unverified. The page states no barcode, which keeps the shop out of discovery.</p>
+</div>
+<div class="paragraph">
+<p>Mironet can redirect a client to a bot check at <code>/altcha/verify</code>. This happened on the workstation on 2026-12-26 after several dozen test requests, while the VPS still received the product page. The adapter does not follow that redirect or attempt the check. The attempt fails as <code>redirect_denied</code>, keeps the last price and uses the normal retry schedule.</p>
+</div>
+<div class="paragraph">
+<p>Homeware and eKitchenAid have one operator and one page template in the windows-1250 encoding. <em>Na objednávku</em> is recorded as a backorder. An unfamiliar stock label leaves the offer unverified. No sold-out page was found on 2026-12-26, so the sold-out labels have only synthetic coverage. The pages state no barcode and <code>robots.txt</code> excludes the search, so neither shop takes part in discovery.</p>
+</div>
+<div class="paragraph">
+<p>These readers were checked on 2026-12-26 from a workstation against 31 captured public pages and one live read per shop. The same four product URLs returned HTTP 200 to plain requests from the VPS. The installed collector has not read them yet.</p>
 </div>
 <div class="paragraph">
 <p>Priced observations require a nonempty SKU, positive two-decimal CZK price, exact unambiguous variant and recognized availability. Conditional member/quantity offers, conflicting prices, aggregate prices and missing evidence are rejected. Alza additionally refuses missing/used/refurbished item condition; public/member ambiguity is rejected. The browser adapter requires the primary public display and its strictly defined agreement with structured metadata; it does not store a cheaper metadata amount. The domain pins SKU/currency after the first observation; later identity changes cannot replace history. An entered link grants only that entry&#8217;s source scope.</p>
