@@ -297,7 +297,7 @@
 <p>The endpoint answers only the app&#8217;s User-Agent, so Haven sends that header. This is not an identity Alza has assigned to Haven, and the endpoint has no published terms or stability promise. The shop&#8217;s robots.txt, read on 2026-12-24, disallows <code>/api/</code>; the rules seen did not name this path. Haven therefore sends one request per saved product a day, plus owner previews and bounded retries. It does not imitate a TLS fingerprint, solve challenges, use a proxy or retry a refusal by another route to Alza.</p>
 </div>
 <div class="paragraph">
-<p>Store the member price as the price of the offer. Keep Hlídač shopů for earlier days and as the fallback, limited to a price from the current day.</p>
+<p>Store the member price as the price of the offer. Since 2026-12-27, a price with a discount code shown for the product counts too when it is the lowest, and Haven stores the code with it. The same response states both, so this adds no request. Keep Hlídač shopů for earlier days and as the fallback, limited to a price from the current day.</p>
 </div>
 </div>
 </div>

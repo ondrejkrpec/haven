@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "source_revision": "5c22b2c1b8630403586187dc5fc1cc5fecdad3de",
-  "checked_at_utc": "2026-12-27T09:03:03.456746+00:00",
+  "source_revision": "04571a83964551a52e1ac5d64d3fa63b82e5540b",
+  "checked_at_utc": "2026-12-27T18:03:00.806360+00:00",
   "files": [
     {
       "path": "_/css/site.css",
@@ -245,7 +245,7 @@
     },
     {
       "path": "haven/adr/0024-wishlist-alza-app-endpoint.html",
-      "sha256": "d7491e126e0bc693170aec2d1b54363de221d7df50a3f3427de8aa09c698e62d"
+      "sha256": "6f1e3cd4ba0b2580a7ccb8bfb7986c6db6a6eff4de733c77b450f0a987ac99cc"
     },
     {
       "path": "haven/architecture.html",
@@ -369,7 +369,7 @@
     },
     {
       "path": "haven/wishlist-collection.html",
-      "sha256": "b391379b0c3ef8b16a0987099aef65defda131f03a9c25bd9145a35b5e75c7af"
+      "sha256": "dbaf8e10932d82379367bb537b0512a0592129488f0e022df29fe0036e0a769e"
     },
     {
       "path": "haven/wishlist-design.html",
@@ -401,7 +401,7 @@
     },
     {
       "path": "haven/wishlist-web.html",
-      "sha256": "7daad46db3dd18616885902396186c3aa5157d5d20da6b85f00154fb14d3f200"
+      "sha256": "6d767a93996ae5f129516c43e1937db343a5a4a006e33dbd6c2cb9a3ad1933f3"
     },
     {
       "path": "index.html",
