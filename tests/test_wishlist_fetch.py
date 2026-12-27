@@ -434,6 +434,26 @@ class FetchTests(unittest.TestCase):
             with self.subTest(history=unavailable):
                 self.assertEqual(read(self.alza_product(), unavailable)[0]["history"], [[today.isoformat(), "1349.00"]])
 
+    def test_alza_coupon_price_counts_only_with_its_code_and_when_it_is_the_lowest(self):
+        def promotion(price, code=None, kind=3):
+            return {"priceType": kind, "primaryPrice": price, "discountCouponCode": code}
+
+        coupon, member = promotion("1 214,-", "SYNTHETIC10"), promotion("1 200,-", kind=4)
+        for promotions, price, code in (
+                ([coupon], "1214.00", "SYNTHETIC10"),
+                ([coupon, promotion("1 100,-", "SYNTHETIC20")], "1100.00", "SYNTHETIC20"),
+                ([coupon, member], "1200.00", None), ([member, promotion("1 150,-", "SYNTHETIC15")], "1150.00", "SYNTHETIC15"),
+                ([promotion("1 200,-", "SYNTHETIC11"), member], "1200.00", None),
+                ([promotion("1 400,-", "SYNTHETIC10")], "1349.00", None), ([promotion("od 1 214,-", "SYNTHETIC10")], "1349.00", None),
+                *(([promotion("1 214,-", bad)], "1349.00", None) for bad in (None, "", "S", "S" * 41, "<b>KOD</b>", "DVE SLOVA", 10)),
+                ([promotion("1 214,-", "SYNTHETIC10", kind=2)], "1349.00", None)):
+            with self.subTest(promotions=promotions):
+                product = self.alza_product(priceInfoV3={"promoPrices": promotions})
+                with self.responses((200, {"Content-Type": "application/json"}, json.dumps(product).encode()), (503, {}, b"")):
+                    result = fetch.fetch("https://www.alza.cz/maxi/synthetic-d100000000.htm", alza_history.ADAPTER)
+                self.assertEqual((result["offer"]["price"], result.get("discount_code")), (price, code))
+                self.assertEqual(result["history"][-1][1], price)
+
     def test_alza_refusal_or_mismatch_falls_back_to_a_price_from_today_only(self):
         url = "https://www.alza.cz/maxi/synthetic-d100000000.htm"
         today = datetime.now(UTC).date()

@@ -45,10 +45,12 @@ REASONS = frozenset({
     "unsupported_content_type", "offer_unverified", "lease_expired", "entry_changed", "source_out_of_stock",
 })
 
+OPTIONAL_FIELDS = frozenset({"offer", "image_url", "history", "gtin", "original_price", "discount_code"})
+
 
 def validate_result(result, *, shop=None):
     keys = {"status", "reason", "http_status", "retry_after"}
-    if (not isinstance(result, dict) or not keys <= set(result) or set(result) - keys - {"offer", "image_url", "history", "gtin", "original_price"}
+    if (not isinstance(result, dict) or not keys <= set(result) or set(result) - keys - OPTIONAL_FIELDS
             or result["status"] not in ("ok", "blocked", "unsupported", "failed")
             or result["reason"] not in REASONS
             or (result["http_status"] is not None and (type(result["http_status"]) is not int
@@ -56,7 +58,7 @@ def validate_result(result, *, shop=None):
             or type(result["retry_after"]) is not int or not 0 <= result["retry_after"] <= 31536000):
         raise ValueError("collection_result")
     if result["status"] != "ok":
-        if {"offer", "image_url", "history", "gtin", "original_price"} & result.keys() or result["reason"] in {"structured_offer_candidate", "source_out_of_stock"}:
+        if OPTIONAL_FIELDS & result.keys() or result["reason"] in {"structured_offer_candidate", "source_out_of_stock"}:
             raise ValueError("collection_failed_offer")
         return
     if "image_url" in result and shop is not None and not image_url(shop, result["image_url"]):
@@ -81,6 +83,8 @@ def validate_result(result, *, shop=None):
         raise ValueError("collection_price")
     if "original_price" in result and not valid_original(result["original_price"], offer["price"]):
         raise ValueError("collection_original_price")
+    if "discount_code" in result and not (has_history and alza_history.valid_discount_code(result["discount_code"])):
+        raise ValueError("collection_discount_code")
     if has_history:
         alza_history.validate_series(result["history"])
         if ((shop is not None and shop != alza_history.SHOP)
@@ -335,7 +339,7 @@ class Collection:
                     "sku": candidate["sku"], "availability": current_stock, "checked_at": current,
                     **({"adapter": alza_history.ADAPTER} if imported else {}),
                     **({"change": stock_change} if stock_change else {}),
-                    **{field: result[field] for field in ("image_url", "original_price") if field in result}})))
+                    **{field: result[field] for field in ("image_url", "original_price", "discount_code") if field in result}})))
                 if candidate["price"] is not None:
                     db.execute("""INSERT INTO observations
                     (job_id, offer_id, observed_at, adapter, price, currency, availability, name, sku, conditions_verification)

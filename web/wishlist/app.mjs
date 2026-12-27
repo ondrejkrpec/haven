@@ -313,6 +313,10 @@ function claimedDiscount(claim, usual) {
     usual?.known && !usual.notable ? ` Obvyklá cena je ${money(usual.cents)}.` : ''}</p>`;
 }
 
+function discountNote(code) {
+  return code ? `<p class="shop-claim">Cena platí s kódem <strong>${escape(code)}</strong>.</p>` : '';
+}
+
 function availability(entry, change, compact = false) {
   const text = change && entry.availability === 'in_stock' && change.previous === 'out_of_stock'
     ? 'Znovu skladem' : stock(entry.availability);
@@ -712,6 +716,7 @@ function trackedOffer(entry, offer) {
     <div class="offer-identity">
       <a href="${escape(offer.url)}" target="_blank" rel="noopener noreferrer">${shop}</a>
       <span>${offer.primary ? 'Původní obchod · ' : ''}${label}</span>
+      ${offer.discount_code ? `<span>S kódem ${escape(offer.discount_code)}</span>` : ''}
     </div>
     <div class="offer-price">
       <strong>${price == null ? '—' : money(price)}</strong>
@@ -986,7 +991,7 @@ function displayedOffer(entry, now) {
 }
 
 function renderQuote(entry, quote, multiple) {
-  const {source, price, current, priceAt, difference, change, stockChange, usual, claim} = quote;
+  const {source, price, current, priceAt, difference, change, stockChange, usual, claim, discountCode} = quote;
   const shop = escape(shopName(source.url));
   const historical = current == null && price != null;
   const label = historical ? 'Poslední známá cena' : current == null ? '' :
@@ -1005,6 +1010,7 @@ function renderQuote(entry, quote, multiple) {
     ${priceChange(change)}
     ${difference != null ? `<p class="shop-difference">O ${money(difference)} méně než v původním obchodě
       <a href="${escape(entry.url)}" target="_blank" rel="noopener noreferrer">${escape(shopName(entry.url))}</a></p>` : ''}
+    ${discountNote(discountCode)}
     ${claimedDiscount(claim, usual)}
   </div>`;
 }
@@ -1252,7 +1258,7 @@ function showPreview(status, message, product = null, variants = []) {
     <div class="preview-facts"><span>${escape(product.shop)}</span> · <span>${stock(product.availability)}</span></div></div>
     <div class="preview-cost"><span class="preview-price">${price == null ? 'Cena nezjištěna' : money(price)}</span>
     ${usualComparison(usual, true)}</div>
-    <div class="preview-notes">${claimedDiscount(shopClaim(original, price), usual)}
+    <div class="preview-notes">${discountNote(product.discount_code)}${claimedDiscount(shopClaim(original, price), usual)}
     ${product.variant_url ? '<p>Odkaz doplněn o variantu.</p>' : ''}</div>` : '';
   if (product?.photo) content.querySelector('.thumbnail').append(product.photo);
   action.hidden = !['unavailable', 'retry_later'].includes(status);

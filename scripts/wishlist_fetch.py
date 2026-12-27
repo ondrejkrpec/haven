@@ -341,7 +341,7 @@ def fetch_alza(url):
     except unreadable:
         return failure("offer_unverified")
     now = datetime.now(UTC)
-    offer = original = picture = None
+    offer = original = picture = code = None
     document, state = alza_json(alza_history.SHOP, f"/Services/RestService.svc/v13/product/{item_id}?country=CZ",
                                 alza_history.APP_HEADERS, timeout=3)
     if document is None:
@@ -349,7 +349,7 @@ def fetch_alza(url):
     else:
         retry = state
         try:
-            offer, original, picture = alza_history.read_offer(document, item_id)
+            offer, original, picture, code = alza_history.read_offer(document, item_id)
         except unreadable:
             pass
     document, state = alza_json(alza_history.SOURCE, "/v2/detail?" + urlencode({"url": public_url}),
@@ -375,6 +375,8 @@ def fetch_alza(url):
                   "retry_after": retry, "offer": offer, "history": history}
         if original:
             result["original_price"] = original
+        if code:
+            result["discount_code"] = code
         if picture := image_url(alza_history.SHOP, picture):
             result["image_url"] = picture
         validate_result(result, shop=alza_history.SHOP)

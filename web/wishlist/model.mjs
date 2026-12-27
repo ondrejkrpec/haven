@@ -248,6 +248,7 @@ export function overviewSignals(entry, now) {
   const difference = offer && !offer.primary && result.current != null && original > result.current
     ? original - result.current : null;
   return {...result, source, difference, claim:shopClaim(offer?.original_price_cents, result.current),
+    discountCode:result.current == null ? null : offer?.discount_code ?? null,
     price:result.current ?? (offer ? offer.last_price_cents : last?.cents),
     priceAt:offer ? offer.last_price_at : last?.at};
 }
