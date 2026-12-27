@@ -19,6 +19,8 @@ LEASE = timedelta(seconds=60)
 RETRY = timedelta(minutes=2)
 TERMINAL = {"unsupported", "no_identity", "source_changed", "no_shops", "limit"}
 TRANSIENT = {"retry_later", "unavailable"}
+# The first Magnum Home round ran out of time in every shop, so its marker does not count.
+CATALOG_ROUNDS = {MAGNUM: "2:"}
 
 
 def source(db, owner, entry):
@@ -37,7 +39,7 @@ def enqueue(db, owner, entry, now):
 
 
 def enqueue_catalog_existing(db, owner, current, catalog):
-    marker = "offer_search:catalog:" + catalog + ":" + owner
+    marker = "offer_search:catalog:" + catalog + ":" + CATALOG_ROUNDS.get(catalog, "") + owner
     if not db.execute("INSERT OR IGNORE INTO metadata VALUES (?, ?)", (marker, current)).rowcount:
         return
     shops = sorted(CATALOGS - {catalog})

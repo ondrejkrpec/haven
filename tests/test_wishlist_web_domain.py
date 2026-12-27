@@ -19,6 +19,7 @@ from scripts.wishlist_domain import Wishlist, stamp
 from scripts.backup_runtime import PauseJournal
 from scripts.wishlist_operations import WEB_UPGRADE_UNITS
 from scripts.wishlist_notify import deliver_once
+from scripts.wishlist_offer_search import CATALOG_ROUNDS
 from scripts.wishlist_price_watch import telegram_request
 from scripts.wishlist_service import Server
 from scripts.wishlist_collector import request as socket_request
@@ -247,7 +248,11 @@ class WebDomainTests(unittest.TestCase):
         db = self.domain.store.db
         for shop in {"www.kulina.cz", "www.pottenpannen.cz", "www.datart.cz", "www.flamaro.cz",
                      "www.magnumhome.cz"} - {catalog}:
-            db.execute("INSERT INTO metadata VALUES (?, ?)", ("offer_search:catalog:" + shop + ":" + OWNER, "done"))
+            marker = "offer_search:catalog:" + shop + ":" + CATALOG_ROUNDS.get(shop, "")
+            db.execute("INSERT INTO metadata VALUES (?, ?)", (marker + OWNER, "done"))
+        if catalog in CATALOG_ROUNDS:
+            # A marker left by the earlier round must not block the repeated one.
+            db.execute("INSERT INTO metadata VALUES (?, ?)", ("offer_search:catalog:" + catalog + ":" + OWNER, "done"))
         db.execute("DELETE FROM offer_search_jobs WHERE entry_id=?", (entry["entry_id"],))
         db.execute("UPDATE offer_search_jobs SET result=?, attempts=3 WHERE entry_id=?",
                    ('{"status":"ready","offers":[],"checked_shops":5,"total_shops":5}', other["entry_id"]))
