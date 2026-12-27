@@ -9,7 +9,9 @@ import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from scripts.wishlist_money import observed_price, valid_original
-from scripts.wishlist_media import DATART, FLAMARO, POTTEN, image_url, may_be_shopify, product_image
+from scripts.wishlist_media import (
+    DATART, FLAMARO, HOMEWARE, MAGNUM, MAGNUM_IMAGE, MIRONET, POTTEN, image_url, may_be_shopify, product_image,
+)
 
 MAX_BYTES = 4 * 1024 * 1024
 VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
@@ -24,6 +26,13 @@ POTTEN_PRODUCT_PATH = re.compile(
 )
 SHOPIFY_PRODUCT_PATH = re.compile(r"(?:/collections/[a-z0-9][a-z0-9-]*)?(/products/[a-z0-9][a-z0-9-]*)")
 HTML_PRODUCT_PATH = re.compile(r"/[a-z0-9][a-z0-9-]*\.html")
+# Shops whose direct product link alone identifies the variant.
+PRODUCT_PATHS = {
+    POTTEN: POTTEN_PRODUCT_PATH, DATART: HTML_PRODUCT_PATH, FLAMARO: HTML_PRODUCT_PATH,
+    MAGNUM: re.compile(r"/[a-z0-9][a-z0-9-]*"), MIRONET: re.compile(r"/[a-z0-9][a-z0-9-]*\+dp[0-9]{1,12}"),
+    **dict.fromkeys(HOMEWARE, re.compile(r"/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*")),
+}
+MAGNUM_STOCK_LABELS = {"skladem": "in_stock", "nedostupné": "out_of_stock"}
 DATART_STOCK_LABELS = {"state-inStock": "in_stock", "state-atSupplier": "backorder", "state-onlyPickup": "limited"}
 FLAMARO_STOCK_LABELS = {"skladem": "InStock", "na dotaz": "OutOfStock", "nedostupné": "OutOfStock",
                         "vyprodáno": "OutOfStock"}
@@ -504,6 +513,68 @@ def flamaro_offer(products, document, requested, source_url, required_condition,
     return offer, flamaro_image(document, detail, source_url, title)
 
 
+def magnum_offer(products, document, requested, *, identify):
+    details = [node for node in visible_nodes(document.root) if has_class(node, "product-detail-content")]
+    if len(details) != 1:
+        raise ExtractionError("offer_unverified")
+    detail = list(visible_nodes(details[0]))
+    records = []
+    for product, evidence in products:
+        # The shop states four decimal places.
+        offers = [{**offer, "price": re.sub(r"(\.[0-9]{2})0+$", r"\1", str(offer.get("price")))}
+                  for offer in values(product, "offers") if isinstance(offer, dict)]
+        records.append(({**product, "offers": offers}, evidence))
+    offer, _, _ = exact_offer(records, requested, None)
+    headings = [" ".join(node.text().split()) for node in detail if node.tag == "h1"]
+    selected = [node.attrs.get("data-url") for node in detail if has_class(node, "product-variants-item")
+                and (has_class(node, "active") or node.attrs.get("data-is-selected") == "True")]
+    codes = {node.attrs.get("value") for node in detail if node.tag == "input" and node.attrs.get("name") == "skuId"}
+    boxes = [node for node in detail if has_class(node, "product-detail-cart-prices")]
+    if (offer is None or offer["currency"] != "CZK" or headings != [" ".join(offer["name"].split())]
+            or any(url != requested[1] for url in selected) or codes - {offer["sku"]} or len(boxes) != 1):
+        raise ExtractionError("offer_unverified")
+    box = list(visible_nodes(boxes[0]))
+    prices = [displayed_czk(node.text()) for node in box if has_class(node, "price-normal")]
+    stock = {MAGNUM_STOCK_LABELS.get(" ".join(node.text().casefold().split()), offer["availability"])
+             for node in box if has_class(node, "product-detail-stock-btn")}
+    if prices != [offer["price"]] or stock - {offer["availability"]}:
+        raise ExtractionError("offer_unverified")
+    if original := crossed_out([node for old in box if has_class(old, "price-old")
+                                for node in visible_nodes(old) if has_class(node, "line-through")], offer["price"]):
+        offer["original_price"] = original
+    # An outlet piece carries the barcode of the new product, so it must not match one.
+    if identify and "outlet" not in (requested[1] + offer["name"]).casefold():
+        rows = [[" ".join(cell.text().split()) for cell in node.children if isinstance(cell, Node)]
+                for node in detail if has_class(node, "product-detail-info-top-item")]
+        barcodes = [row[1] for row in rows if len(row) == 2 and row[0] == "EAN"]
+        if len(barcodes) == 1 and gtin_key(barcodes[0]):
+            offer["gtin"] = barcodes[0]
+    photos = {re.sub(r".*/getmedia/([0-9a-f-]{36})/.*", r"\1", str(value))
+              for product, _ in products for value in values(product, "image")}
+    gallery = {node.attrs.get("data-img") for node in visible_nodes(document.root) if node.tag == "img"}
+    images = [image for path in gallery if path and (image := image_url(MAGNUM, f"https://{MAGNUM}{path}"))
+              and {MAGNUM_IMAGE.fullmatch(path)[1]} == photos]
+    return offer, images[0] if len(images) == 1 else None
+
+
+def mironet_offer(products, document, requested):
+    nodes = list(visible_nodes(document.root))
+    titles = [" ".join(node.text().split()) for box in nodes if has_class(box, "produkt_name")
+              for node in visible_nodes(box) if node.tag == "h1"]
+    codes = [node.text().strip() for node in nodes if node.attrs.get("id") == "copyTarget"]
+    # The main box repeats its price in the bar that stays on screen.
+    prices = {displayed_czk(node.text()) for box in nodes if has_class(box, "product_nakupni_udaje")
+              for node in visible_nodes(box) if has_class(node, "product_dph")}
+    offer, _, image = exact_offer(products, requested, None)
+    # The structured name appends parameters to the displayed one.
+    if (offer is None or len(products) != 1 or offer["currency"] != "CZK" or codes != [offer["sku"]]
+            or prices != {offer["price"]} or len(titles) != 1 or not titles[0]
+            or not " ".join(offer["name"].split()).startswith(titles[0])):
+        raise ExtractionError("offer_unverified")
+    offer["name"] = titles[0]
+    return offer, image if image and image.rsplit("/", 1)[1].split(".")[0] == offer["sku"] else None
+
+
 def extract(html, source_url, *, http_status=200, required_condition=None, identify=False):
     """Return a candidate; a shop can additionally require an explicit item condition."""
     output = {"schema_version": 1, "http_status": http_status, "model_calls": 0}
@@ -542,6 +613,10 @@ def extract(html, source_url, *, http_status=200, required_condition=None, ident
             return result | {"image_url": image} if image else result
         if kulina and set(canonical) != {requested}:
             raise ExtractionError("canonical_mismatch")
+        if requested[0] in (MAGNUM, MIRONET) and (
+                not PRODUCT_PATHS[requested[0]].fullmatch(requested[1]) or requested[2]
+                or (requested[0] == MIRONET and set(canonical) != {requested})):
+            raise ExtractionError("offer_unverified")
         products = []
         kulina_detail = None
         shoptet_details = []
@@ -574,6 +649,12 @@ def extract(html, source_url, *, http_status=200, required_condition=None, ident
             products, potten_image = potten_product(products, document, requested, potten_path, source_url)
         if flamaro:
             offer, image = flamaro_offer(products, document, requested, source_url, required_condition, identify=identify)
+            evidence = ["jsonld"]
+        elif requested[0] == MAGNUM:
+            offer, image = magnum_offer(products, document, requested, identify=identify)
+            evidence = ["jsonld"]
+        elif requested[0] == MIRONET:
+            offer, image = mironet_offer(products, document, requested)
             evidence = ["jsonld"]
         else:
             offer, evidence, image = exact_offer(products, requested, required_condition, identify=identify)

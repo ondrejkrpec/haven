@@ -209,7 +209,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
             "url": origin, "existing_shops": ["www.fabini.cz"], "sku": "SYNTHETIC"}}
         result = await server.respond(command)
         self.assertFalse(result["committed"])
-        self.assertEqual(result["data"], {"status": "ready", "checked_shops": 5, "total_shops": 6, "offers": [
+        self.assertEqual(result["data"], {"status": "ready", "checked_shops": 6, "total_shops": 7, "offers": [
             {"url": match, "name": "Syntetická pánev 24 cm", "price": "100.00", "availability": "in_stock"}]})
         self.assertNotIn("www.fabini.cz", [call.args[0]["shop"] for call in catalogs.await_args_list])
         self.assertEqual([call.args[0]["query"] for call in catalogs.await_args_list

@@ -8,6 +8,10 @@ from urllib.parse import unquote, urljoin, urlsplit
 POTTEN = "www.pottenpannen.cz"
 DATART = "www.datart.cz"
 FLAMARO = "www.flamaro.cz"
+MAGNUM = "www.magnumhome.cz"
+MIRONET = "www.mironet.cz"
+# One operator runs both shops on the same template.
+HOMEWARE = frozenset({"www.homeware.cz", "www.ekitchenaid.cz"})
 FABINI = "www.fabini.cz"
 ROBOROCK = "roborock.cz"
 # Shops read through the shared Shopify adapter. Another shop on the platform is one more entry.
@@ -24,6 +28,9 @@ IMAGE_HOSTS = {
     POTTEN: {"pottenpannen-prod-images-azamdsashedcdrf0.a03.azurefd.net"},
     DATART: {"image.datart.cz"},
     FLAMARO: {FLAMARO},
+    MAGNUM: {MAGNUM},
+    MIRONET: {MIRONET},
+    **{shop: {shop} for shop in HOMEWARE},
     **{shop: {shop, "cdn.shopify.com"} for shop in SHOPIFY},
 }
 MAX_IMAGE_BYTES = 512 * 1024
@@ -38,6 +45,9 @@ POTTEN_IMAGE = re.compile(
     r"/PottenPannenPROD/ppmedia/sharedmedia/pottenpannencz/pimicsimages/products/"
     r"(?P<sku>[a-z0-9-]{1,100})/[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png|webp)"
 )
+MAGNUM_IMAGE = re.compile(r"/Magnum/media/static-media/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})@w800\.jpg")
+MIRONET_IMAGE = re.compile(r"/Foto/s[0-9]/([0-9]{1,12})\.(?:jpg|webp)")
+HOMEWARE_IMAGE = re.compile(r"/images/sklady/2_([\w.-]+\.(?:jpe?g|png|webp))", re.ASCII | re.IGNORECASE)
 DATART_IMAGE = re.compile(r"/foto/(?:500|800)/[0-9]/[0-9]/[0-9]/(product_[0-9]{1,12}\.jpg)")
 
 
@@ -74,6 +84,9 @@ def image_url(shop, value):
             return None
         if shop == DATART and (parsed.query or not DATART_IMAGE.fullmatch(parsed.path)):
             return None
+        for shops, pattern in (({MAGNUM}, MAGNUM_IMAGE), ({MIRONET}, MIRONET_IMAGE), (HOMEWARE, HOMEWARE_IMAGE)):
+            if shop in shops and (parsed.query or not pattern.fullmatch(parsed.path)):
+                return None
         if shop == FLAMARO and (parsed.query or not re.fullmatch(
                 r"/files/products_images/large/[a-z0-9]/[\w .,+()-]+\.(?:jpe?g|png|webp)",
                 unquote(parsed.path, errors="strict"), re.IGNORECASE)):

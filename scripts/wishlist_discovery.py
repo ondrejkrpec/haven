@@ -5,12 +5,12 @@ import json
 import re
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
-from scripts.wishlist_extract import Document, HTML_PRODUCT_PATH, POTTEN_PRODUCT_PATH, SHOPIFY_PRODUCT_PATH, identity, visible_nodes
-from scripts.wishlist_media import DATART, FLAMARO, POTTEN, SHOPIFY, may_be_shopify
+from scripts.wishlist_extract import Document, PRODUCT_PATHS, SHOPIFY_PRODUCT_PATH, has_class, identity, visible_nodes
+from scripts.wishlist_media import DATART, FLAMARO, MAGNUM, POTTEN, SHOPIFY, may_be_shopify
 
 KULINA = "www.kulina.cz"
 SHOPTET = frozenset({"www.momenti.cz", "www.ifantazie.cz"})
-CATALOGS = SHOPTET | SHOPIFY | {DATART, FLAMARO, KULINA, POTTEN}
+CATALOGS = SHOPTET | SHOPIFY | {DATART, FLAMARO, KULINA, MAGNUM, POTTEN}
 CATALOG_QUERY = re.compile(r"[^\W_][\w -]{1,95}", re.UNICODE)
 MAX_RESULTS = 3
 MAX_BYTES = 2 * 1024 * 1024
@@ -26,10 +26,9 @@ def product_link(shop, value):
         parsed = urlsplit(urljoin(f"https://{shop}", value))
         if (parsed.scheme != "https" or parsed.netloc != shop or parsed.fragment):
             return None
-        if shop in (DATART, FLAMARO, POTTEN):
+        if shop in PRODUCT_PATHS:
             _, path, query = identity(parsed.geturl())
-            pattern = POTTEN_PRODUCT_PATH if shop == POTTEN else HTML_PRODUCT_PATH
-            return f"https://{shop}{path}" if not query and pattern.fullmatch(path) else None
+            return f"https://{shop}{path}" if not query and PRODUCT_PATHS[shop].fullmatch(path) else None
         path = parsed.path.rstrip("/")
         if may_be_shopify(shop) and (product := SHOPIFY_PRODUCT_PATH.fullmatch(path)):
             path = product[1]
@@ -97,6 +96,16 @@ def flamaro_links(page, query):
             and "item-link" in (node.attrs.get("class") or "").split())
 
 
+def magnum_links(page, query):
+    results = [node for node in visible_nodes(page.root) if node.tag == "main"]
+    if len(results) != 1:
+        raise ValueError("catalog_products")
+    nodes = list(visible_nodes(results[0]))
+    if [" ".join(node.text().split()) for node in nodes if node.tag == "h1"] != ["Vyhledávání " + query]:
+        raise ValueError("catalog_products")
+    return (node.attrs.get("href") for node in nodes if node.tag == "a" and has_class(node, "product-item-link"))
+
+
 def links(shop, body, query=None):
     page = Document()
     page.feed(body.decode("utf-8-sig"))
@@ -105,6 +114,8 @@ def links(shop, body, query=None):
         found = datart_links(page, query)
     elif shop == FLAMARO:
         found = flamaro_links(page, query)
+    elif shop == MAGNUM:
+        found = magnum_links(page, query)
     elif shop == POTTEN:
         found = potten_links(page, query)
     else:
@@ -131,6 +142,9 @@ def catalog(shop, query):
         media = "text/html"
     elif shop == FLAMARO:
         path = "/vyhledavani/vyhledej.htm?" + urlencode({"search": query})
+        media = "text/html"
+    elif shop == MAGNUM:
+        path = "/vyhledavani?" + urlencode({"searchtext": query})
         media = "text/html"
     elif shop == POTTEN:
         path = "/search?" + urlencode({"s": query})
