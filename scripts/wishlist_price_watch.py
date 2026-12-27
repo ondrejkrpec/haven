@@ -33,7 +33,8 @@ def offers(db, owner, entry_id, active, now):
         last_price = cents(row["price"]) if row["price"] is not None else None
         current_price = state["current_price_cents"]
         # Only the check that produced this price can explain it as a discount.
-        original = (cents(stock["original_price"]) if current_price is not None and stock.get("checked_at") == row["observed_at"]
+        explained = current_price is not None and stock.get("checked_at") == row["observed_at"]
+        original = (cents(stock["original_price"]) if explained
                     and valid_original(stock.get("original_price"), row["price"]) else None)
         conclusive = (current_price is not None or status == "unsupported"
                       or active and status == "ok" and availability in UNAVAILABLE_STOCK)
@@ -41,7 +42,8 @@ def offers(db, owner, entry_id, active, now):
                 "status": status, "availability": availability, "checked_at": latest.get("checked_at"),
                 "last_price_at": row["observed_at"],
                 "last_price_cents": last_price, "current_price_cents": current_price,
-                "original_price_cents": original}, conclusive)
+                "original_price_cents": original,
+                "discount_code": stock.get("discount_code") if explained else None}, conclusive)
 
 
 def target(db, owner, entry_id):

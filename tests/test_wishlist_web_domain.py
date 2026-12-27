@@ -148,6 +148,33 @@ class WebDomainTests(unittest.TestCase):
         self.assertEqual((offer["current_price_cents"], offer["original_price_cents"]), (20200, 26900))
         self.assertEqual((current["overview_offer"]["usual_price_cents"], current["overview_offer"]["usual_days"]), (26900, 21))
 
+    def test_alza_discount_code_lasts_only_while_the_current_price_needs_it(self):
+        result = self.previewed("202.00", history=[[self.now.date().isoformat(), "202.00"]], discount_code="SYNTHETIC10")["result"]
+        result["offer"]["sku"] = "100000000"
+        entry = self.call("add", {"url": "https://www.alza.cz/synthetic-d100000000.htm",
+                                  "initial": {"adapter": "alza-history-v1", "result": result}})["data"]["entry"]
+        shown = self.get(entry)
+        self.assertEqual((shown["offers"][0]["discount_code"], shown["overview_offer"]["discount_code"]), ("SYNTHETIC10",) * 2)
+        collection = Collection(self.domain, alza_history_enabled=True)
+
+        def check(result):
+            self.now += timedelta(days=1, minutes=1)
+            job = collection.handle({"protocol_version": 1, "operation": "collection.claim", "claim_id": uuid4().hex})["job"]
+            self.assertEqual(collection.handle({"protocol_version": 1, "operation": "collection.complete",
+                                                "job": job, "result": result})["code"], "ok")
+            shown = self.get(entry)
+            return shown["offers"][0]["current_price_cents"], shown["overview_offer"]["discount_code"]
+
+        self.assertEqual(check({"status": "failed", "reason": "network_failed", "http_status": None, "retry_after": 0}), (None, None))
+        regular = {key: value for key, value in result.items() if key != "discount_code"}
+        regular |= {"offer": result["offer"] | {"price": "269.00"},
+                    "history": [[(self.now + timedelta(days=1, minutes=1)).date().isoformat(), "269.00"]]}
+        self.assertEqual(check(regular), (26900, None))
+        without_history = {key: value for key, value in result.items() if key != "history"}
+        for bad in (result | {"discount_code": "<b>"}, result | {"discount_code": None}, without_history):
+            with self.assertRaisesRegex(ValueError, "collection_discount_code"):
+                validate_result(bad)
+
     def test_duplicates_require_verified_gtin_and_an_unattached_shop(self):
         entry = self.add()
         details = {"url": "https://www.ifantazie.cz/synthetic/", "gtin": "5711173337859"}

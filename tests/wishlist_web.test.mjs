@@ -169,6 +169,15 @@ test('a shop discount claim follows only the displayed current price', () => {
   assert.equal(shopClaim(20200,20200),null);
   assert.equal(shopClaim(undefined,20200),null);
 });
+test('a discount code belongs only to the displayed current price', () => {
+  const e = entry(); e.collection = 'ok'; e.availability = 'in_stock';
+  e.overviewOffer = {primary:true,status:'ok',availability:'in_stock',current_price_cents:20200,discount_code:'SYNTHETIC10'};
+  assert.equal(overviewSignals(e,now).discountCode,'SYNTHETIC10');
+  e.overviewOffer.current_price_cents = null;
+  assert.equal(overviewSignals(e,now).discountCode,null);
+  e.overviewOffer = null;
+  assert.equal(overviewSignals(e,now).discountCode,null);
+});
 test('sold-out prices stay in history without becoming an achievable minimum or a rise', () => {
   const e = entry(); e.collection = 'ok'; e.availability = 'in_stock';
   e.observations = [{at:'2026-11-16T08:00:00.000Z',cents:10000},

@@ -371,7 +371,7 @@ class WebApplication:
             return {}
         summary = {key: chosen[key] for key in ("primary", "availability", "status", "checked_at",
                                                 "current_price_cents", "last_price_cents", "last_price_at",
-                                                "original_price_cents")}
+                                                "original_price_cents", "discount_code")}
         if not chosen["primary"]:
             summary["url"] = chosen["url"]
             source = {"offer_id": chosen["id"], "shop_host": source_host(chosen["url"]),

@@ -312,7 +312,7 @@ def check_usual_price(context, origin, root, output, audit, errors):
             current = date.today()
             lasting = payload["url"].endswith("d100000001.htm")
             return {"status": "ok", "reason": "structured_offer_candidate", "http_status": 200, "retry_after": 0,
-                    "original_price": "269.00", "history": [
+                    **({"discount_code": "SYNTHETIC10"} if lasting else {}), "original_price": "269.00", "history": [
                         [(current - timedelta(days=days)).isoformat(), "269.00" if lasting and days > 4 else "202.00"]
                         for days in range(60, -1, -1)],
                     "offer": {"name": "Syntetické hlavice", "sku": "100000000", "price": "202.00", "currency": "CZK",
@@ -336,11 +336,35 @@ def check_usual_price(context, origin, root, output, audit, errors):
         for product, signals, claimed in (("100000000", 0, r"25 % z 269.*Obvyklá cena je 202"), ("100000001", 1, r"25 % z 269")):
             page.locator("#field-url").fill(f"https://www.alza.cz/synthetic-d{product}.htm")
             expect(page.locator("#product-preview")).to_have_attribute("data-state", "ready")
-            expect(page.locator("#preview-product .shop-claim")).to_contain_text(re.compile(claimed))
+            expect(page.locator("#preview-product .shop-claim").last).to_contain_text(re.compile(claimed))
+            expect(page.locator("#preview-product").get_by_text("Cena platí s kódem SYNTHETIC10.")).to_have_count(signals)
             expect(page.locator("#preview-product .price-change")).to_have_count(signals)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             audit("preview-discount-" + product, page)
             page.screenshot(path=str(output / f"wishlist-preview-discount-{product}.png"), animations="disabled")
+
+        # The longest accepted code must fit beside the price and in the list of shops.
+        code = "SYNTHETIC" + "0" * 31
+        coupon = {"status": "ok", "reason": "structured_offer_candidate", "http_status": 200, "retry_after": 0,
+                  "discount_code": code, "history": [[date.today().isoformat(), "180.00"]],
+                  "offer": {"name": "Syntetické hlavice", "sku": "100000002", "price": "180.00", "currency": "CZK",
+                            "availability": "in_stock", "conditions_verification": "not_verified"}}
+        now = datetime.now(timezone.utc)
+        entry = application.handle({"protocol_version": 1, "operation": "web.get", "request_id": uuid4().hex,
+                                    "arguments": {"entry_id": items["lasting"]}})["data"]["entry"]
+        added = application.handle({"protocol_version": 1, "operation": "web.add_offer", "request_id": uuid4().hex, "arguments": {
+            "entry_id": items["lasting"], "expected_version": entry["version"], "same_variant": True,
+            "url": "https://www.alza.cz/synthetic-d100000002.htm",
+            "initial": {"adapter": "alza-history-v1", "result": coupon}}})
+        assert added["code"] == "ok", added
+        for width, height in ((1440, 900), (390, 844), (320, 760)):
+            page.set_viewport_size({"width": width, "height": height})
+            page.goto(origin + "/wishlist/items/" + items["lasting"])
+            expect(page.locator(".detail-quote")).to_contain_text(f"Cena platí s kódem {code}.")
+            expect(page.locator(".offer-row", has_text="alza.cz")).to_contain_text(f"S kódem {code}")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            audit(f"discount-code-{width}", page)
+            page.screenshot(path=str(output / f"wishlist-discount-code-{width}.png"), animations="disabled", full_page=True)
     finally:
         page.close()
         domain.close()
@@ -385,7 +409,7 @@ def fixture(path):
     check_at = now - timedelta(hours=1)
     call("add", {"url": "https://www.fabini.cz/synthetic-fixture/", "details": {
         "label": "Testovací pánev", "category": "home", "purchase_mode": "once"}})
-    observe(collection, "1250.00", image_url="https://www.fabini.cz/synthetic.png")
+    observe(collection, "1250.00", image_url="https://www.fabini.cz/cdn/shop/files/synthetic.png")
     check_at = now
     entry = call("add", {"url": "https://shop.example.com/item", "details": {
         "label": "Testovací lampa", "category": "home", "purchase_mode": "recurring"}})["data"]["entry"]

@@ -92,14 +92,14 @@ Observation, completion and diagnostics commit atomically. Storage failure rolls
 
 Each check reads two fixed HTTPS sources with the exact numeric product ID. Neither needs an account.
 
-* The product endpoint of Alza's Android app states the current price, the AlzaPlus+ price and availability. link:adr/0024-wishlist-alza-app-endpoint.adoc[ADR 0024] records its limits.
+* The product endpoint of Alza's Android app states the current price, the AlzaPlus+ price, prices with a public discount code and availability. link:adr/0024-wishlist-alza-app-endpoint.adoc[ADR 0024] records its limits.
 * Hlídač shopů states up to 90 earlier days. The worker sends it only a canonical public product URL.
 
 Both requests strip UTM fields, reject other query parameters that could identify a different offer, and reject redirects and mismatched product IDs.
 
-The stored price is the lowest one an AlzaPlus+ member pays, without a label, because the owner has the membership. Only a promotion marked as an AlzaPlus+ price counts. Benefit prices, coupon codes and trade-in bonuses are not read. The stock label maps to the usual availability states, and an unfamiliar label stays unknown.
+The stored price is the lowest one an AlzaPlus+ member can get, because the owner has the membership. It is the regular price, the AlzaPlus+ price or the price with a discount code that Alza shows for the product. The first two carry no label. A price with a code is used only when it is the lowest and the code is stated, and the result then carries `discount_code`. Haven does not combine prices or try codes from elsewhere. Benefit prices and trade-in bonuses are not read. The stock label maps to the usual availability states, and an unfamiliar label stays unknown.
 
-When Alza refuses the request or its answer cannot be verified, the check uses the Hlídač shopů price, with unknown stock and without the member price. That price must belong to the current UTC day. An earlier one fails the check, so the existing retry and last-known-price rules apply. `Retry-After` from either source defers the shop. When only Hlídač shopů fails, the current price is stored without the earlier days.
+When Alza refuses the request or its answer cannot be verified, the check uses the Hlídač shopů price, with unknown stock and without the member price or a discount code. That price must belong to the current UTC day. An earlier one fails the check, so the existing retry and last-known-price rules apply. `Retry-After` from either source defers the shop. When only Hlídač shopů fails, the current price is stored without the earlier days.
 
 The domain stores days before the first check under the offer, excluding any day with a stored observation. Existing observations and the daily collection cadence continue to support the normal history. The stored imported days are part of the existing SQLite recovery snapshot. The web date projection and 90-day mean give each priced Prague calendar day equal weight, including any filled-in values from the source. Imported days may use coupon prices, fill gaps with the last reported value and never contain the member price.
 

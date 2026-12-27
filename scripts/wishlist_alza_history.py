@@ -13,6 +13,7 @@ SOURCE = "api.hlidacshopu.cz"
 # Alza has no public customer API. This is the endpoint of its Android app, which answers only the app's User-Agent.
 APP_HEADERS = {"User-Agent": "okhttp/4.12.0;unknown/Generic_Android-x86_64;13;en_GB;2025.17.0;436;0;cz.alza.eshop",
                "Accept-Language": "cs-CZ", "Content-Type": "application/json; charset=utf-8"}
+COUPON_PRICE = 3
 MEMBER_PRICE = 4
 MAX_BYTES = 512 * 1024
 WINDOW = 90
@@ -66,22 +67,30 @@ def shown_price(value):
     return amount(match[1].replace(" ", "") + "." + (match[2] or "00"))
 
 
-def member_price(product):
-    """Return the lowest AlzaPlus+ price. A missing or unknown form leaves only the regular price."""
+def valid_discount_code(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{1,39}", value) is not None
+
+
+def promoted_price(product):
+    """Return the lowest AlzaPlus+ or public coupon price with the code it needs, or None for an unknown form."""
     details = product.get("priceInfoV3")
     promotions = details.get("promoPrices") if isinstance(details, dict) else None
     prices = []
     for promotion in promotions if isinstance(promotions, list) else []:
-        if isinstance(promotion, dict) and promotion.get("priceType") == MEMBER_PRICE:
-            try:
-                prices.append(shown_price(promotion.get("primaryPrice")))
-            except ValueError:
-                pass
-    return min(prices, key=cents, default=None)
+        if not isinstance(promotion, dict) or promotion.get("priceType") not in (COUPON_PRICE, MEMBER_PRICE):
+            continue
+        code = promotion.get("discountCouponCode") if promotion["priceType"] == COUPON_PRICE else None
+        if promotion["priceType"] == COUPON_PRICE and not valid_discount_code(code):
+            continue  # Without its code, the owner could not get this price.
+        try:
+            prices.append((shown_price(promotion.get("primaryPrice")), code))
+        except ValueError:
+            pass
+    return min(prices, key=lambda item: (cents(item[0]), item[1] is not None), default=None)
 
 
 def read_offer(payload, item_id):
-    """Return the exact product at the price an AlzaPlus+ member pays, its stated original price and photo."""
+    """Return the exact product at the lowest price an AlzaPlus+ member can get, its original price, photo and code."""
     product = payload["data"]
     if (type(product["id"]) is not int or str(product["id"]) != item_id
             or not isinstance(product["name"], str) or not product["name"].strip()):
@@ -95,14 +104,15 @@ def read_offer(payload, item_id):
             original = shown_price(product["cprice"])
         except ValueError:
             pass
-    if (member := member_price(product)) and cents(member) < cents(price):
-        price = member
+    code = None
+    if (promoted := promoted_price(product)) and cents(promoted[0]) < cents(price):
+        price, code = promoted
     picture = product.get("img")
     return ({"name": " ".join(product["name"].split())[:200], "sku": item_id, "price": price, "currency": "CZK",
              "availability": visible_stock([product["avail"]]) if isinstance(product.get("avail"), str) else "unknown",
              "conditions_verification": "not_verified"},
             original if valid_original(original, price) else None,
-            picture.partition("?")[0] if isinstance(picture, str) else None)
+            picture.partition("?")[0] if isinstance(picture, str) else None, code)
 
 
 def read_days(payload, item_id, now):

@@ -140,8 +140,7 @@ class PreviewServer(PeerServer):
         self.preview_results[request_id] = (self.clock() + RESULT_TTL, outcome.get("variant_url", url), {
             "adapter": adapter, "result": {key: value for key, value in outcome.items() if key != "variant_url"}})
         data["result_token"] = request_id
-        if "original_price" in outcome:
-            data["original_price"] = outcome["original_price"]
+        data |= {key: outcome[key] for key in ("original_price", "discount_code") if key in outcome}
         if history := outcome.get("history"):
             data |= {"usual_price_cents": usual_price([cents(price) for _, price in history]), "usual_days": len(history)}
         if barcode := gtin_key(outcome.get("gtin")):

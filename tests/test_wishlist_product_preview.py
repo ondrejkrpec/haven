@@ -380,14 +380,16 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         fetcher = AsyncMock(return_value={"status": "ok", "http_status": 200, "retry_after": 0,
                                           "offer": {"name": "Syntetický produkt", "price": "127.00", "currency": "CZK", "availability": "unknown"},
                                           "image_url": picture,
-                                          "original_price": "169.00", "history": [["2026-11-24", "127.00"]]})
+                                          "original_price": "169.00", "discount_code": "SYNTHETIC10",
+                                          "history": [["2026-11-24", "127.00"]]})
         images = AsyncMock(return_value={"mime": "image/png", "body": PNG})
         server = PreviewServer("/tmp/not-used.sock", ingress_uid=1000, fetcher=fetcher,
                                alza_history_enabled=True, image_fetcher=images)
         result = await server.respond(request(url))
         self.assertFalse(result["committed"])
         self.assertEqual(result["data"], {"status": "ready", "name": "Syntetický produkt", "price": "127.00",
-                                          "availability": "unknown", "original_price": "169.00", "result_token": "1" * 32,
+                                          "availability": "unknown", "original_price": "169.00",
+                                          "discount_code": "SYNTHETIC10", "result_token": "1" * 32,
                                           "usual_price_cents": 12700, "usual_days": 1, "image": "/wishlist/api/image/p/" + "1" * 32})
         fetcher.assert_awaited_once_with({"url": url, "adapter": "alza-history-v1"}, timeout=8, preview=True)
         self.assertEqual(image_content(await server.preview_image({"token": "1" * 32})), (b64decode(PNG), "image/png"))
