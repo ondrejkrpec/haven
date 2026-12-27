@@ -19,12 +19,12 @@ from urllib.parse import unquote, urlencode, urljoin, urlsplit
 
 from scripts import wishlist_alza_history as alza_history
 from scripts.wishlist_collection import (
-    ADAPTERS, DATART_ADAPTER, FLAMARO_ADAPTER, KULINA_ADAPTER, POTTEN_ADAPTER, SHOPIFY_ADAPTER, VILGAIN_ADAPTER,
-    validate_result,
+    ADAPTERS, DATART_ADAPTER, FLAMARO_ADAPTER, HOMEWARE_ADAPTER, KULINA_ADAPTER, MAGNUM_ADAPTER, MIRONET_ADAPTER,
+    POTTEN_ADAPTER, SHOPIFY_ADAPTER, VILGAIN_ADAPTER, validate_result,
 )
 from scripts.wishlist_discovery import product_link
 from scripts.wishlist_domain import source_host
-from scripts.wishlist_extract import MAX_BYTES, Document, ExtractionError, extract, gtin_key, identity, visible_nodes
+from scripts.wishlist_extract import MAX_BYTES, PRODUCT_PATHS, Document, ExtractionError, extract, gtin_key, identity, visible_nodes
 from scripts.wishlist_media import IMAGE_TYPES, MAX_IMAGE_BYTES, image_url, valid_image
 from scripts.wishlist_money import valid_original
 from scripts.wishlist_protocol import MAX_FRAME, decode
@@ -37,7 +37,8 @@ REQUIRED_EVIDENCE = {"momenti-microdata-v1": "microdata", SHOPIFY_ADAPTER: "stor
                      "ifantazie-microdata-v1": "microdata", "alza-public-price-v1": "jsonld",
                      "intimissimi-public-price-v1": "jsonld", VILGAIN_ADAPTER: "jsonld",
                      KULINA_ADAPTER: "heureka_feed", POTTEN_ADAPTER: "jsonld", DATART_ADAPTER: "jsonld",
-                     FLAMARO_ADAPTER: "jsonld"}
+                     FLAMARO_ADAPTER: "jsonld", MAGNUM_ADAPTER: "jsonld", MIRONET_ADAPTER: "jsonld",
+                     HOMEWARE_ADAPTER: "html"}
 
 
 class FetchError(ValueError):
@@ -478,7 +479,7 @@ def fetch_product_page(url, adapter, *, preview=False, identify=False):
             return failure("unsupported_shop", status="unsupported")
         if ADAPTERS.get(host) != adapter:
             raise FetchError("destination_denied")
-        if adapter in (DATART_ADAPTER, FLAMARO_ADAPTER, POTTEN_ADAPTER) and not product_link(host, url):
+        if host in PRODUCT_PATHS and not product_link(host, url):
             raise FetchError("destination_denied")
         parse_vilgain = None
         if adapter == VILGAIN_ADAPTER:
@@ -501,7 +502,8 @@ def fetch_product_page(url, adapter, *, preview=False, identify=False):
                 response = client.getresponse()
                 status = response.status
                 retry = retry_delay(response.getheader("Retry-After"))
-                if adapter in (DATART_ADAPTER, FLAMARO_ADAPTER, KULINA_ADAPTER) and retry and status not in (401, 403, 429):
+                if adapter in (DATART_ADAPTER, FLAMARO_ADAPTER, HOMEWARE_ADAPTER, KULINA_ADAPTER, MAGNUM_ADAPTER,
+                               MIRONET_ADAPTER) and retry and status not in (401, 403, 429):
                     return failure("source_http_error", http_status=status, retry_after=retry)
                 if status in (301, 302, 303, 307, 308):
                     location = response.getheader("Location")
@@ -541,6 +543,9 @@ def fetch_product_page(url, adapter, *, preview=False, identify=False):
                             return failure("offer_unverified", http_status=status, retry_after=retry) | {"variants": variants}
                         raise
                     candidate = {"status": "extracted", "evidence": ["jsonld"], "offer": offer}
+                elif adapter == HOMEWARE_ADAPTER:
+                    from scripts.wishlist_homeware import public_offer
+                    candidate = {"status": "extracted", "evidence": ["html"], "offer": public_offer(html, url)}
                 elif parse_vilgain is not None:
                     candidate = parse_vilgain(html, url)
                 else:

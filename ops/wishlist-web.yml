@@ -240,7 +240,8 @@
             mode: '0644'
           loop: [wishlist_product_preview, wishlist_collector, wishlist_fetch,
                  wishlist_interpreter, wishlist_model, wishlist_ingress, wishlist_retention,
-                 wishlist_alza, wishlist_intimissimi, wishlist_vilgain, wishlist_kulina, wishlist_shopify]
+                 wishlist_alza, wishlist_intimissimi, wishlist_vilgain, wishlist_kulina, wishlist_shopify,
+                 wishlist_homeware]
 
         - name: Install schemas in both public code roots
           ansible.builtin.copy:
