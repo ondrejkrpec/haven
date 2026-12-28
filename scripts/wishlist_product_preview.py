@@ -14,7 +14,7 @@ from scripts import wishlist_alza_history as alza_history
 from scripts.wishlist_collection import ADAPTERS, SHOPIFY_ADAPTER, VILGAIN_ADAPTER, validate_result
 from scripts.wishlist_collector import fetch_process, request as socket_request
 from scripts.wishlist_collector import run_fetch_process, run_image_process, vilgain_needs_browser, with_alza_stock
-from scripts.wishlist_discovery import CATALOGS, KULINA, MAX_RESULTS, product_link
+from scripts.wishlist_discovery import CATALOGS, IDENTIFIED, KULINA, MAX_RESULTS, product_link
 from scripts.wishlist_domain import source_host
 from scripts.wishlist_extract import gtin_key
 from scripts.wishlist_language_contract import PRODUCT_CATEGORIES, discovery_query
@@ -108,7 +108,7 @@ class PreviewServer(PeerServer):
             waiting = self.clock() < self.retry_until.get(host, 0)
             return result | {"data": {"status": (waiting and refused) or "retry_later"}}
         try:
-            identity = {"identify": True} if host in CATALOGS else {}
+            identity = {"identify": True} if host in IDENTIFIED else {}
             outcome = await self.fetcher({"url": url, "adapter": adapter}, timeout=8, preview=True, **identity)
             if self.vilgain_browser is not None and adapter == VILGAIN_ADAPTER and vilgain_needs_browser(outcome):
                 try:
@@ -258,7 +258,7 @@ class PreviewServer(PeerServer):
             raise ValueError("discovery_arguments")
         url = args["url"]
         host = source_host(url)
-        if host not in CATALOGS:
+        if host not in IDENTIFIED:
             return {"status": "unsupported"}
         shops = sorted(CATALOGS - set(args["existing_shops"]) - {host})
         if not shops:

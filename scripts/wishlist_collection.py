@@ -9,11 +9,13 @@ from uuid import uuid4
 
 from scripts import wishlist_alza_history as alza_history
 from scripts import wishlist_price_watch as price_watch
-from scripts.wishlist_discovery import CATALOGS
+from scripts.wishlist_discovery import IDENTIFIED
 from scripts.wishlist_domain import canonical, digest, instant, stamp
 from scripts.wishlist_extract import AVAILABILITY, gtin_key
 from scripts.wishlist_money import valid_original, valid_price
-from scripts.wishlist_media import DATART, FLAMARO, HOMEWARE, MAGNUM, MIRONET, POTTEN, ROBOROCK, SHOPIFY, image_url
+from scripts.wishlist_media import (
+    DATART, DELONGHI, FLAMARO, HOMEWARE, MAGNUM, MIRONET, POTTEN, ROBOROCK, SHOPIFY, image_url,
+)
 
 DAY = 86400
 RETRY_LIMIT = 3
@@ -31,11 +33,13 @@ FLAMARO_ADAPTER = "flamaro-jsonld-v1"
 MAGNUM_ADAPTER = "magnum-jsonld-v1"
 MIRONET_ADAPTER = "mironet-jsonld-v1"
 HOMEWARE_ADAPTER = "homeware-html-v1"
+DELONGHI_ADAPTER = "delonghi-jsonld-v1"
 ADAPTERS = {"www.momenti.cz": "momenti-microdata-v1",
             "www.ifantazie.cz": "ifantazie-microdata-v1", "www.alza.cz": "alza-public-price-v1",
             "www.intimissimi.com": "intimissimi-public-price-v1",
             "vilgain.cz": VILGAIN_ADAPTER, "www.kulina.cz": KULINA_ADAPTER, POTTEN: POTTEN_ADAPTER,
             DATART: DATART_ADAPTER, FLAMARO: FLAMARO_ADAPTER, MAGNUM: MAGNUM_ADAPTER, MIRONET: MIRONET_ADAPTER,
+            DELONGHI: DELONGHI_ADAPTER,
             **dict.fromkeys(HOMEWARE, HOMEWARE_ADAPTER), **dict.fromkeys(SHOPIFY, SHOPIFY_ADAPTER)}
 JOB_KEYS = {"job_id", "attempt_id", "offer_id", "generation", "entry_version", "url_sha256", "adapter"}
 REASONS = frozenset({
@@ -63,7 +67,7 @@ def validate_result(result, *, shop=None):
         return
     if "image_url" in result and shop is not None and not image_url(shop, result["image_url"]):
         raise ValueError("collection_image")
-    if "gtin" in result and (not gtin_key(result["gtin"]) or (shop is not None and shop not in CATALOGS)):
+    if "gtin" in result and (not gtin_key(result["gtin"]) or (shop is not None and shop not in IDENTIFIED)):
         raise ValueError("collection_identity")
     offer = result.get("offer")
     has_history = "history" in result

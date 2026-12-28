@@ -6,10 +6,10 @@ import re
 from uuid import uuid4
 
 from scripts.wishlist_collection import pinned_variant
-from scripts.wishlist_discovery import CATALOGS, KULINA, product_link
+from scripts.wishlist_discovery import CATALOGS, IDENTIFIED, KULINA, product_link
 from scripts.wishlist_domain import canonical, source_host, stamp
 from scripts.wishlist_extract import AVAILABILITY, gtin_key
-from scripts.wishlist_media import DATART, FLAMARO, MAGNUM, POTTEN, ROBOROCK
+from scripts.wishlist_media import DATART, DELONGHI, FLAMARO, MAGNUM, POTTEN, ROBOROCK
 from scripts.wishlist_money import valid_price
 
 MAX_ATTEMPTS = 3
@@ -19,8 +19,9 @@ LEASE = timedelta(seconds=60)
 RETRY = timedelta(minutes=2)
 TERMINAL = {"unsupported", "no_identity", "source_changed", "no_shops", "limit"}
 TRANSIENT = {"retry_later", "unavailable"}
-# The first Magnum Home round ran out of time in every shop, so its marker does not count.
-CATALOG_ROUNDS = {MAGNUM: "2:"}
+# The first Magnum Home round ran out of time in every shop, and the first Datart round skipped products whose link
+# has no .html suffix. Their markers do not count.
+CATALOG_ROUNDS = {DATART: "2:", MAGNUM: "2:"}
 
 
 def source(db, owner, entry):
@@ -33,7 +34,7 @@ def source(db, owner, entry):
 
 
 def enqueue(db, owner, entry, now):
-    if entry["shop_host"] in CATALOGS:
+    if entry["shop_host"] in IDENTIFIED:
         db.execute("""INSERT INTO offer_search_jobs (entry_id, owner_id, next_attempt_at)
             VALUES (?, ?, ?)""", (entry["entry_id"], owner, stamp(now)))
 
@@ -42,7 +43,8 @@ def enqueue_catalog_existing(db, owner, current, catalog):
     marker = "offer_search:catalog:" + catalog + ":" + CATALOG_ROUNDS.get(catalog, "") + owner
     if not db.execute("INSERT OR IGNORE INTO metadata VALUES (?, ?)", (marker, current)).rowcount:
         return
-    shops = sorted(CATALOGS - {catalog})
+    # A shop without a usable search can only start one for its own links.
+    shops = sorted(IDENTIFIED - {catalog}) if catalog in CATALOGS else []
     shop_slots = ",".join("?" for _ in shops)
     db.execute(f"""INSERT INTO offer_search_jobs (entry_id, owner_id, next_attempt_at)
         SELECT e.entry_id, e.owner_id, ? FROM entries e JOIN offers p
@@ -71,7 +73,7 @@ def duplicates(db, owner, args):
     if set(args) != {"url", "gtin"} or not (barcode := gtin_key(args["gtin"])):
         raise ValueError("offer_duplicate_arguments")
     shop = source_host(args["url"])
-    if shop not in CATALOGS:
+    if shop not in IDENTIFIED:
         return []
     return [dict(row) for row in db.execute("""SELECT DISTINCT e.entry_id, e.label, p.shop_host
         FROM offers m JOIN entries e ON e.entry_id=m.entry_id AND e.owner_id=m.owner_id
@@ -85,7 +87,7 @@ def duplicates(db, owner, args):
 
 def claim(domain, db, now):
     owner, current = domain.owner_id, stamp(now)
-    for catalog in (KULINA, POTTEN, DATART, FLAMARO, MAGNUM, ROBOROCK):
+    for catalog in (KULINA, POTTEN, DATART, FLAMARO, MAGNUM, ROBOROCK, DELONGHI):
         enqueue_catalog_existing(db, owner, current, catalog)
     if db.execute("""SELECT 1 FROM offer_search_jobs WHERE owner_id=? AND result IS NULL
         AND token IS NOT NULL AND next_attempt_at>? LIMIT 1""", (owner, current)).fetchone():

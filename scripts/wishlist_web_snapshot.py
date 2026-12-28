@@ -19,7 +19,7 @@ FILES = (
       ("wishlist_product_preview", "wishlist_collector", "wishlist_fetch",
        "wishlist_interpreter", "wishlist_model", "wishlist_ingress", "wishlist_retention",
        "wishlist_alza", "wishlist_intimissimi", "wishlist_vilgain", "wishlist_kulina", "wishlist_shopify",
-       "wishlist_homeware")),
+       "wishlist_homeware", "wishlist_delonghi")),
     "/opt/haven-wishlist/schemas/wishlist-request-v1.schema.json",
     "/var/lib/haven/haven-tools/schemas/wishlist-request-v1.schema.json",
     "/opt/haven-wishlist/requirements-web.txt",

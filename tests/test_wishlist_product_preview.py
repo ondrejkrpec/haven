@@ -124,11 +124,12 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
           <div id="snippet--productBoxList">
             <a class="product-box-link-box" href="/synthetic-black.html?utm_source=synthetic"></a>
             <a class="product-box-link-box" href="/synthetic-black.html"></a>
+            <a class="product-box-link-box" href="/synthetic-grey"></a>
             <a class="product-box-link-box" href="/synthetic-white.html?variant=other"></a>
             <a class="product-box-link-box" href="https://other.example/synthetic.html"></a>
           </div>
         </main>'''
-        self.assertEqual(links(shop, body, barcode), ["https://www.datart.cz/synthetic-black.html"])
+        self.assertEqual(links(shop, body, barcode), [f"https://{shop}/synthetic-black.html", f"https://{shop}/synthetic-grey"])
         with self.assertRaises(ValueError):
             links(shop, body, "0000000000024")
         empty = b'''<main class="js-search-page" data-query="0000000000017">

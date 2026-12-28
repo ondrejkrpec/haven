@@ -598,6 +598,28 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(outcome["gtin"], "0000000000017")
             self.assertEqual(outcome["image_url"], "https://image.datart.cz/foto/500/1/2/3/product_123.jpg")
 
+    def test_datart_link_without_suffix_current_photo_size_and_escaped_name(self):
+        url = "https://www.datart.cz/synthetic-black"
+        body = (datart_page(url).replace(b"/foto/500/", b"/foto/600/")
+                .replace(b'"name": "Synthetic product"', b'"name": "Synthetic&#x27;s product"'))
+        with self.responses((200, {"Content-Type": "text/html"}, body)):
+            outcome = fetch.fetch(url, fetch.DATART_ADAPTER, identify=True)
+        self.assertEqual(outcome["status"], "ok", outcome)
+        self.assertEqual(outcome["offer"]["name"], "Synthetic's product")
+        self.assertEqual(outcome["image_url"], "https://image.datart.cz/foto/600/1/2/3/product_123.jpg")
+        # The two link forms are never assumed to be the same product.
+        with self.responses((200, {"Content-Type": "text/html"}, body)):
+            self.assertEqual(fetch.fetch(url + ".html", fetch.DATART_ADAPTER)["reason"], "offer_unverified")
+
+    def test_datart_zero_price_counts_as_sold_out_only_when_the_shop_says_so(self):
+        url = "https://www.datart.cz/synthetic-black"
+        zero = datart_page(url, display="0&nbsp;Kč", availability="OutOfStock", stock_class="state-soldOut").replace(
+            b'"price": "1249.90"', b'"price": 0')
+        for body, reason in ((zero, "source_out_of_stock"), (zero.replace(b"OutOfStock", b"InStock"), "offer_unverified"),
+                             (zero.replace("0&nbsp;Kč".encode(), "990 Kč".encode()), "offer_unverified")):
+            with self.responses((200, {"Content-Type": "text/html"}, body)):
+                self.assertEqual(fetch.fetch(url, fetch.DATART_ADAPTER)["reason"], reason)
+
     def test_flamaro_preview_and_collection_verify_the_exact_public_offer(self):
         body = flamaro_page()
         for preview in (True, False):
