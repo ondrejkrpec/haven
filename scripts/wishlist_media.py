@@ -10,6 +10,7 @@ DATART = "www.datart.cz"
 FLAMARO = "www.flamaro.cz"
 MAGNUM = "www.magnumhome.cz"
 MIRONET = "www.mironet.cz"
+DELONGHI = "www.delonghi.com"
 # One operator runs both shops on the same template.
 HOMEWARE = frozenset({"www.homeware.cz", "www.ekitchenaid.cz"})
 FABINI = "www.fabini.cz"
@@ -30,6 +31,7 @@ IMAGE_HOSTS = {
     FLAMARO: {FLAMARO},
     MAGNUM: {MAGNUM},
     MIRONET: {MIRONET},
+    DELONGHI: {"dam.delonghi.com"},
     **{shop: {shop} for shop in HOMEWARE},
     **{shop: {shop, "cdn.shopify.com"} for shop in SHOPIFY},
 }
@@ -48,7 +50,8 @@ POTTEN_IMAGE = re.compile(
 MAGNUM_IMAGE = re.compile(r"/Magnum/media/static-media/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})@w800\.jpg")
 MIRONET_IMAGE = re.compile(r"/Foto/s[0-9]/([0-9]{1,12})\.(?:jpg|webp)")
 HOMEWARE_IMAGE = re.compile(r"/images/sklady/2_([\w.-]+\.(?:jpe?g|png|webp))", re.ASCII | re.IGNORECASE)
-DATART_IMAGE = re.compile(r"/foto/(?:500|800)/[0-9]/[0-9]/[0-9]/(product_[0-9]{1,12}\.jpg)")
+DELONGHI_IMAGE = re.compile(r"/600x600/assets/[0-9]{1,12}")
+DATART_IMAGE = re.compile(r"/foto/(?:500|600|800)/[0-9]/[0-9]/[0-9]/(product_[0-9]{1,12}\.jpg)")
 
 
 def may_be_shopify(shop):
@@ -66,7 +69,7 @@ def image_url(shop, value):
         if (parsed.scheme != "https" or parsed.hostname not in IMAGE_HOSTS.get(shop, {"cdn.shopify.com"})
                 or parsed.port not in (None, 443) or parsed.username is not None
                 or parsed.password is not None or parsed.fragment
-                or (shop != "vilgain.cz" and not re.search(r"\.(?:jpe?g|png|webp)\Z", parsed.path, re.IGNORECASE))):
+                or (shop not in ("vilgain.cz", DELONGHI) and not re.search(r"\.(?:jpe?g|png|webp)\Z", parsed.path, re.IGNORECASE))):
             return None
         if shop == "vilgain.cz" and not (
                 re.fullmatch(r"/image/product/facebook-preview/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -84,7 +87,8 @@ def image_url(shop, value):
             return None
         if shop == DATART and (parsed.query or not DATART_IMAGE.fullmatch(parsed.path)):
             return None
-        for shops, pattern in (({MAGNUM}, MAGNUM_IMAGE), ({MIRONET}, MIRONET_IMAGE), (HOMEWARE, HOMEWARE_IMAGE)):
+        for shops, pattern in (({MAGNUM}, MAGNUM_IMAGE), ({MIRONET}, MIRONET_IMAGE), (HOMEWARE, HOMEWARE_IMAGE),
+                               ({DELONGHI}, DELONGHI_IMAGE)):
             if shop in shops and (parsed.query or not pattern.fullmatch(parsed.path)):
                 return None
         if shop == FLAMARO and (parsed.query or not re.fullmatch(

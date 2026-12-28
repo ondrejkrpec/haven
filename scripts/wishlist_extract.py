@@ -2,6 +2,7 @@
 
 import argparse
 from decimal import Decimal
+from html import unescape
 from html.parser import HTMLParser
 import json
 from pathlib import Path
@@ -10,7 +11,7 @@ from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from scripts.wishlist_money import observed_price, valid_original
 from scripts.wishlist_media import (
-    DATART, FLAMARO, HOMEWARE, MAGNUM, MAGNUM_IMAGE, MIRONET, POTTEN, image_url, may_be_shopify, product_image,
+    DATART, DELONGHI, FLAMARO, HOMEWARE, MAGNUM, MAGNUM_IMAGE, MIRONET, POTTEN, image_url, may_be_shopify, product_image,
 )
 
 MAX_BYTES = 4 * 1024 * 1024
@@ -26,9 +27,14 @@ POTTEN_PRODUCT_PATH = re.compile(
 )
 SHOPIFY_PRODUCT_PATH = re.compile(r"(?:/collections/[a-z0-9][a-z0-9-]*)?(/products/[a-z0-9][a-z0-9-]*)")
 HTML_PRODUCT_PATH = re.compile(r"/[a-z0-9][a-z0-9-]*\.html")
+# The number in pid alone selects the De'Longhi variant. The shop rewrites the words before it.
+DELONGHI_PATH = re.compile(r"/cs-cz/p/(?:[\w.%+-]+/)?[\w.%+-]+\.html", re.ASCII)
+DELONGHI_PID = re.compile(r"[A-Z0-9]{6,20}")
+DELONGHI_PRODUCT = "/cs-cz/p"
 # Shops whose direct product link alone identifies the variant.
 PRODUCT_PATHS = {
-    POTTEN: POTTEN_PRODUCT_PATH, DATART: HTML_PRODUCT_PATH, FLAMARO: HTML_PRODUCT_PATH,
+    POTTEN: POTTEN_PRODUCT_PATH, DATART: re.compile(r"/[a-z0-9][a-z0-9-]*(?:\.html)?"),
+    FLAMARO: HTML_PRODUCT_PATH,
     MAGNUM: re.compile(r"/[a-z0-9][a-z0-9-]*"), MIRONET: re.compile(r"/[a-z0-9][a-z0-9-]*\+dp[0-9]{1,12}"),
     **dict.fromkeys(HOMEWARE, re.compile(r"/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*")),
 }
@@ -60,6 +66,10 @@ def identity(url):
     host, path = parsed.hostname.lower(), parsed.path.rstrip("/") or "/"
     if may_be_shopify(host) and (product := SHOPIFY_PRODUCT_PATH.fullmatch(path)):
         path = product[1]
+    if host == DELONGHI and DELONGHI_PATH.fullmatch(path):
+        pids = [value for key, value in query if key == "pid"]
+        if len(pids) == 1 and DELONGHI_PID.fullmatch(pids[0]):
+            return host, DELONGHI_PRODUCT, (("pid", pids[0]),)
     return host, path, query
 
 
@@ -407,12 +417,19 @@ def datart_offer(document, requested, *, identify):
     # During a sale the shop keeps the original amount in price. The displayed price below confirms the choice.
     if (sale := one(structured, "salePrice", required=False)) is not None:
         structured = {**structured, "price": sale}
-    prices = [node.text() for node in detail if node.attrs.get("data-qa") == "actual-price"]
+    prices = [node.text().strip().removeprefix("Cena s DPH:") for node in detail
+              if node.attrs.get("data-qa") == "actual-price"]
+    if (type_name(one(structured, "availability")) == "OutOfStock" and one(structured, "price", required=False) == "0"
+            and [" ".join(price.split()) for price in prices] == ["0 Kč"]):
+        # A sold-out product can state zero instead of leaving the price out.
+        structured, prices = {key: value for key, value in structured.items() if key != "price"}, []
+    # The shop escapes the name for HTML inside its structured data.
+    product = product | {"name": unescape(one(product, "name"))}
     offer, _, image = exact_offer([(product | {"offers": structured}, "jsonld")], requested, "NewCondition",
                                   allow_unpriced=not prices)
     if offer is None or (offer["price"] is not None and (
             offer["currency"] != "CZK" or len(prices) != 1
-            or offer["price"] != displayed_czk(prices[0].strip().removeprefix("Cena s DPH:")))):
+            or offer["price"] != displayed_czk(prices[0]))):
         raise ExtractionError("offer_unverified")
     for node in detail:
         classes = (node.attrs.get("class") or "").split()
@@ -604,7 +621,7 @@ def extract(html, source_url, *, http_status=200, required_condition=None, ident
         if potten_path and potten_path["variant"] and set(canonical) != {requested}:
             raise ExtractionError("potten_variant_unverified")
         if requested[0] in (DATART, FLAMARO) and (
-                not HTML_PRODUCT_PATH.fullmatch(requested[1]) or requested[2] or set(canonical) != {requested}):
+                not PRODUCT_PATHS[requested[0]].fullmatch(requested[1]) or requested[2] or set(canonical) != {requested}):
             raise ExtractionError("offer_unverified")
         if requested[0] == DATART:
             offer, image = datart_offer(document, requested, identify=identify)

@@ -5,12 +5,16 @@ import json
 import re
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
-from scripts.wishlist_extract import Document, PRODUCT_PATHS, SHOPIFY_PRODUCT_PATH, has_class, identity, visible_nodes
-from scripts.wishlist_media import DATART, FLAMARO, MAGNUM, POTTEN, SHOPIFY, may_be_shopify
+from scripts.wishlist_extract import (
+    DELONGHI_PRODUCT, Document, PRODUCT_PATHS, SHOPIFY_PRODUCT_PATH, has_class, identity, visible_nodes,
+)
+from scripts.wishlist_media import DATART, DELONGHI, FLAMARO, MAGNUM, POTTEN, SHOPIFY, may_be_shopify
 
 KULINA = "www.kulina.cz"
 SHOPTET = frozenset({"www.momenti.cz", "www.ifantazie.cz"})
 CATALOGS = SHOPTET | SHOPIFY | {DATART, FLAMARO, KULINA, MAGNUM, POTTEN}
+# De'Longhi states exact barcodes, but its own search does not find them.
+IDENTIFIED = CATALOGS | {DELONGHI}
 CATALOG_QUERY = re.compile(r"[^\W_][\w -]{1,95}", re.UNICODE)
 MAX_RESULTS = 3
 MAX_BYTES = 2 * 1024 * 1024
@@ -26,6 +30,9 @@ def product_link(shop, value):
         parsed = urlsplit(urljoin(f"https://{shop}", value))
         if (parsed.scheme != "https" or parsed.netloc != shop or parsed.fragment):
             return None
+        if shop == DELONGHI:
+            _, path, query = identity(parsed.geturl())
+            return f"https://{shop}{parsed.path}?pid={query[0][1]}" if path == DELONGHI_PRODUCT else None
         if shop in PRODUCT_PATHS:
             _, path, query = identity(parsed.geturl())
             return f"https://{shop}{path}" if not query and PRODUCT_PATHS[shop].fullmatch(path) else None

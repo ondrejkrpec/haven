@@ -19,7 +19,7 @@
             difference(['www.momenti.cz', 'www.fabini.cz', 'www.ifantazie.cz', 'www.intimissimi.com',
                         'www.alza.cz', 'roborock.cz', 'vilgain.cz', 'www.kulina.cz', 'www.pottenpannen.cz',
                         'www.datart.cz', 'www.flamaro.cz', 'www.magnumhome.cz', 'www.mironet.cz',
-                        'www.homeware.cz', 'www.ekitchenaid.cz']) |
+                        'www.homeware.cz', 'www.ekitchenaid.cz', 'www.delonghi.com']) |
             length == 0
 
     - name: Inspect the separately deployed W4 domain code

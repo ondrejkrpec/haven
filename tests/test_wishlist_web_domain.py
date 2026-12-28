@@ -19,7 +19,7 @@ from scripts.wishlist_domain import Wishlist, stamp
 from scripts.backup_runtime import PauseJournal
 from scripts.wishlist_operations import WEB_UPGRADE_UNITS
 from scripts.wishlist_notify import deliver_once
-from scripts.wishlist_offer_search import CATALOG_ROUNDS
+from scripts.wishlist_offer_search import CATALOG_ROUNDS, CATALOGS
 from scripts.wishlist_price_watch import telegram_request
 from scripts.wishlist_service import Server
 from scripts.wishlist_collector import request as socket_request
@@ -266,6 +266,27 @@ class WebDomainTests(unittest.TestCase):
 
     def test_magnum_rollout_requeues_both_saved_matches_and_existing_magnum_links_once(self):
         self.check_catalog_rollout("www.magnumhome.cz")
+
+    def test_delonghi_links_search_other_shops_once_without_being_searched(self):
+        self.assertNotIn("www.delonghi.com", CATALOGS)
+        other = self.add()
+        self.observe(gtin="0000000000017")
+        url = "https://www.delonghi.com/cs-cz/p/synthetic/TEST1.B.html?pid=0100000001"
+        entry = self.call("add", {"url": url})["data"]["entry"]
+        db = self.domain.store.db
+        for shop in ("www.kulina.cz", "www.pottenpannen.cz", "www.datart.cz", "www.flamaro.cz", "www.magnumhome.cz",
+                     "roborock.cz"):
+            db.execute("INSERT INTO metadata VALUES (?, ?)",
+                       ("offer_search:catalog:" + shop + ":" + CATALOG_ROUNDS.get(shop, "") + OWNER, "done"))
+        db.execute("DELETE FROM offer_search_jobs WHERE entry_id=?", (entry["entry_id"],))
+        db.execute("UPDATE offer_search_jobs SET result=? WHERE entry_id=?",
+                   ('{"status":"ready","offers":[],"checked_shops":5,"total_shops":5}', other["entry_id"]))
+        self.now += timedelta(seconds=31)
+        job = self.call("claim_offer_search", {})["data"]
+        self.assertEqual(job["source"]["url"], url)
+        self.assertEqual(self.call("finish_offer_search", {"entry_id": job["entry_id"], "token": job["token"],
+                                                            "result": {"status": "no_identity"}})["code"], "ok")
+        self.assertEqual(self.call("claim_offer_search", {})["code"], "idle")
 
     def check_catalog_rollout(self, catalog):
         other = self.add()
