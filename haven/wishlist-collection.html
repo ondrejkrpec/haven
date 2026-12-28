@@ -624,6 +624,11 @@
 <td class="tableblock halign-left valign-top"><p class="tableblock">Main product form with one labelled price including VAT, a known stock label and the shop&#8217;s product number. Neither shop publishes structured data.</p></td>
 </tr>
 <tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>www.delonghi.com</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>delonghi-jsonld-v1</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Czech product link with one <code>pid</code>, with the structured CZK offer checked against the displayed price and the page&#8217;s embedded record for that number.</p></td>
+</tr>
+<tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Other hosts</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>shopify-storefront-v1</code> or unsupported</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">A shop recorded as Shopify uses the shared adapter, see <a href="#shopify">Shopify shops</a>. Otherwise keep the entry and record unsupported without network access.</p></td>
@@ -634,7 +639,7 @@
 <p>Potten &amp; Pannen variant links can include a SKU suffix after the product slug. The canonical link, structured offer and selected merchant SKU must agree before the collector accepts the offer. Images use the merchant&#8217;s image host and Czech product image path. For a variant link, the image must come from the selected variant&#8217;s record and its path must identify the parent SKU.</p>
 </div>
 <div class="paragraph">
-<p>Datart assigns separate <code>.html</code> links to variants. The canonical link, primary Product and individual Offer must identify the saved link. The structured SKU must match the product heading. Offers available only in stores are recorded as limited availability. An explicitly sold-out offer with no displayed price preserves the last observed price. The preview uses a photo from Datart&#8217;s image host when the structured image and primary gallery use the same image identifier. For discovery, the product heading and structured data must agree on a valid GTIN. Catalog results are leads that the worker rechecks against that GTIN.</p>
+<p>Datart assigns separate links to variants. Some end in <code>.html</code> and others have no suffix. Each product has one valid form, so the two are never treated as the same link. The canonical link, primary Product and individual Offer must identify the saved link. The structured SKU must match the product heading. Offers available only in stores are recorded as limited availability. An explicitly sold-out offer with no displayed price, or with a price of zero, preserves the last observed price. The preview uses a photo from Datart&#8217;s image host when the structured image and primary gallery use the same image identifier. For discovery, the product heading and structured data must agree on a valid GTIN. Catalog results are leads that the worker rechecks against that GTIN.</p>
 </div>
 <div class="paragraph">
 <p>Flamaro assigns separate <code>.html</code> links to variants. The canonical and Open Graph URLs identify the saved detail, and the visible title and merchant code must agree with the single structured Product. The main order form verifies the public price in CZK and the stock label. An offer marked <em>na dotaz</em> or sold out records unavailability and keeps the last observed price. Photos require a matching image in the primary gallery and Open Graph metadata on the Czech shop&#8217;s product image path. Existing saved Flamaro links start using the adapter at their next scheduled check.</p>
@@ -655,7 +660,13 @@
 <p>Homeware and eKitchenAid have one operator and one page template in the windows-1250 encoding. <em>Na objednávku</em> is recorded as a backorder. An unfamiliar stock label leaves the offer unverified. No sold-out page was found on 2026-12-26, so the sold-out labels have only synthetic coverage. The pages state no barcode and <code>robots.txt</code> excludes the search, so neither shop takes part in discovery.</p>
 </div>
 <div class="paragraph">
-<p>These readers were checked on 2026-12-26 from a workstation against 31 captured public pages and one live read per shop. The same four product URLs returned HTTP 200 to plain requests from the VPS. The installed collector has not read them yet.</p>
+<p>De&#8217;Longhi selects the variant by the <code>pid</code> in the link and rewrites the words before it. Links with the same <code>pid</code> are therefore one product, and a redirect may change the words but not the number. Only the Czech store is read. The structured offer has no SKU, so the adapter takes the stock, barcode and earlier price from the page&#8217;s embedded product record. A product awaiting delivery is recorded as a preorder. Refurbished pieces have their own <code>pid</code>, are marked <em>(repasované)</em> and are never matched by barcode.</p>
+</div>
+<div class="paragraph">
+<p>De&#8217;Longhi items can start a search in other shops, because the shop states a barcode. The shop itself is not searched: on 2026-12-28 its search returned nothing for a barcode or for a query such as <code>DeLonghi EC9155 W</code>, and result pages exceeded the 2 MiB catalog limit. The adapter was checked that day from a workstation against 11 captured pages. One product page also returned HTTP 200 to a plain request from the VPS. The installed collector has not read the shop yet.</p>
+</div>
+<div class="paragraph">
+<p>The Magnum Home, Mironet and Homeware readers were checked on 2026-12-26 from a workstation against 31 captured public pages and one live read per shop. The same four product URLs returned HTTP 200 to plain requests from the VPS. The installed collector has not read them yet.</p>
 </div>
 <div class="paragraph">
 <p>Priced observations require a nonempty SKU, positive two-decimal CZK price, exact unambiguous variant and recognized availability. Conditional member/quantity offers, conflicting prices, aggregate prices and missing evidence are rejected. Alza additionally refuses missing/used/refurbished item condition; public/member ambiguity is rejected. The browser adapter requires the primary public display and its strictly defined agreement with structured metadata; it does not store a cheaper metadata amount. The domain pins SKU/currency after the first observation; later identity changes cannot replace history. An entered link grants only that entry&#8217;s source scope.</p>
